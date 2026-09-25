@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+supabase
+sentence-transformers
+requests
+beautifulsoup4
+lxml
+python-dotenv
