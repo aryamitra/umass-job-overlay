@@ -54,7 +54,7 @@ function setLoading(loading) {
 function showStatus(html, tone = "muted") {
   const tones = {
     muted: "text-stone-500",
-    error: "rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-red-700",
+    error: "rounded-md border border-red-200 bg-red-50 px-4 py-3 text-red-700",
   };
   statusEl.className = `mt-8 text-center text-sm ${tones[tone]}`;
   statusEl.innerHTML = html;
@@ -175,7 +175,7 @@ function renderFileList() {
     ready: `<span class="text-emerald-600">Ready</span>`,
   };
   fileListEl.innerHTML = resumeFiles.map((f) => `
-    <li class="flex items-center gap-3 rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm">
+    <li class="flex items-center gap-3 rounded-md border border-stone-200 bg-white px-3 py-2 text-sm">
       <span class="tag shrink-0 uppercase">${escapeHtml(fileKind(f.file) || "?")}</span>
       <span class="min-w-0 flex-1 truncate text-stone-700" title="${escapeHtml(f.file.name)}">${escapeHtml(f.file.name)}</span>
       <span class="shrink-0 text-xs">${f.status === "error" ? `<span class="text-red-600">${escapeHtml(f.error)}</span>` : statusText[f.status]}</span>
@@ -308,13 +308,13 @@ function renderListItem(job, index) {
   const meta = [locationText(job.on_campus), job.is_work_study === true ? "Work-Study" : ""].filter(Boolean).join(" · ");
   return `
     <li id="job-item-${index}" class="job-item" role="option" aria-selected="false" tabindex="-1" data-index="${index}">
-      <span class="rank-dot mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold">${index + 1}</span>
+      <span class="rank-dot mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-xs font-semibold">${index + 1}</span>
       <div class="min-w-0 flex-1">
         <p class="job-item-title">${escapeHtml(job.title)}</p>
         <p class="mt-0.5 truncate text-xs text-stone-600">${escapeHtml(job.department)}</p>
         ${meta ? `<p class="mt-0.5 text-xs text-stone-400">${escapeHtml(meta)}</p>` : ""}
       </div>
-      ${pct === null ? "" : `<span class="${badgeClass(pct)} h-fit shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold">${pct}%</span>`}
+      ${pct === null ? "" : `<span class="${badgeClass(pct)} h-fit shrink-0 whitespace-nowrap rounded-sm px-2 py-0.5 text-[11px] font-semibold">${pct}%</span>`}
     </li>`;
 }
 
@@ -341,12 +341,12 @@ function renderDetail(job) {
             <h2 class="text-xl font-semibold leading-snug text-stone-900 [overflow-wrap:anywhere]">${title}</h2>
             <p class="mt-1 text-sm text-stone-600">${escapeHtml(job.department)}</p>
           </div>
-          ${pct === null ? "" : `<span class="${badgeClass(pct)} shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold">${pct}% Match</span>`}
+          ${pct === null ? "" : `<span class="${badgeClass(pct)} shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-semibold">${pct}% Match</span>`}
         </div>
         ${applyHref || mailHref ? `
         <div class="card-actions mt-4 flex flex-wrap gap-2">
-          ${applyHref ? `<a href="${applyHref}" target="_blank" rel="noopener noreferrer" class="btn-maroon rounded-full px-5 py-2 text-sm font-semibold">Apply Now ↗</a>` : ""}
-          ${mailHref ? `<a href="${mailHref}" class="rounded-full border border-maroon bg-white px-5 py-2 text-sm font-semibold text-maroon hover:bg-stone-50">Email Contact</a>` : ""}
+          ${applyHref ? `<a href="${applyHref}" target="_blank" rel="noopener noreferrer" class="btn-maroon rounded-sm px-5 py-2 text-sm font-semibold">Apply Now ↗</a>` : ""}
+          ${mailHref ? `<a href="${mailHref}" class="rounded-sm border border-maroon bg-white px-5 py-2 text-sm font-semibold text-maroon hover:bg-stone-50">Email Contact</a>` : ""}
         </div>` : ""}
       </div>
 
@@ -363,8 +363,8 @@ function renderDetail(job) {
         ${pct === null ? "" : `
         <div class="mt-5">
           <div class="mb-1 flex justify-between text-xs text-stone-500"><span>Resume match</span><span>${pct}%</span></div>
-          <div class="h-1.5 overflow-hidden rounded-full bg-stone-100">
-            <div class="score-bar h-full rounded-full" style="width: ${pct}%"></div>
+          <div class="h-1.5 overflow-hidden rounded-sm bg-stone-100">
+            <div class="score-bar h-full rounded-sm" style="width: ${pct}%"></div>
           </div>
         </div>`}
 

@@ -40,6 +40,38 @@ body {
 
 .score-bar { background: var(--maroon); }
 
+/* Input-area cards and their section headings. */
+.panel {
+  background: #fff;
+  border: 1px solid #e7e5e4;
+  border-radius: 0.375rem;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+.panel-title {
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #e7e5e4;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #1c1917;
+}
+
+/* Numbered steps in the "How it works" panel. */
+.step-num {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--maroon-tint);
+  color: var(--maroon);
+}
+
 /* Match badge tiers */
 .badge-high { background: var(--maroon); color: #fff; }
 .badge-mid  { background: var(--maroon-soft); color: var(--maroon-dark); }
@@ -49,8 +81,8 @@ body {
 .tag {
   display: inline-flex;
   align-items: center;
-  border-radius: 9999px;
-  padding: 0.125rem 0.625rem;
+  border-radius: 0.25rem;
+  padding: 0.125rem 0.5rem;
   font-size: 0.75rem;
   font-weight: 500;
   border: 1px solid #e7e5e4;
@@ -101,7 +133,7 @@ body {
 .job-detail-pane {
   background: #fff;
   border: 1px solid #e7e5e4;
-  border-radius: 1rem;
+  border-radius: 0.375rem;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
 }
 
