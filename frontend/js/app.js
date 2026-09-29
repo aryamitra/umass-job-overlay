@@ -17,9 +17,104 @@ const dropzone = document.getElementById("dropzone");
 const fileListEl = document.getElementById("file-list");
 const filterEls = {
   jobType: document.getElementById("filter-job-type"),
+  remote: document.getElementById("filter-remote"),
+  city: document.getElementById("filter-city"),
   funding: document.getElementById("filter-funding"),
   minPay: document.getElementById("filter-min-pay"),
+  maxHours: document.getElementById("filter-max-hours"),
+  hiringPeriod: document.getElementById("filter-hiring-period"),
+  exclude: document.getElementById("filter-exclude"),
+  listedPay: document.getElementById("filter-listed-pay"),
 };
+const filterSummaryEl = document.getElementById("filter-summary");
+const trackerPanel = document.getElementById("tracker-panel");
+const trackerListEl = document.getElementById("tracker-list");
+const rejectedPanel = document.getElementById("rejected-panel");
+const rejectedListEl = document.getElementById("rejected-list");
+
+/* ------------------------------------------------------------------------ *
+ * Local-only storage. Filters, the application tracker and "not a fit"
+ * feedback live in this browser's localStorage; nothing is sent to a server
+ * except the filter values and rejected job IDs needed to run a search.
+ * ------------------------------------------------------------------------ */
+
+const STORE = {
+  filters: "ujm.filters.v1",
+  rejected: "ujm.rejected.v1",
+  tracker: "ujm.tracker.v1",
+};
+
+function loadStore(key, fallback) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key));
+    return value ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStore(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* private mode / storage full: the app still works, it just won't remember */
+  }
+}
+
+function clearStores() {
+  try {
+    Object.values(STORE).forEach((key) => localStorage.removeItem(key));
+  } catch {
+    /* ignore */
+  }
+}
+
+const FILTER_DEFAULTS = {
+  jobType: "all", remote: "all", city: "", funding: "all", minPay: "",
+  maxHours: "", hiringPeriod: "all", exclude: "", listedPay: false,
+};
+
+function applyFilterValues(values) {
+  for (const [key, el] of Object.entries(filterEls)) {
+    const value = values?.[key] ?? FILTER_DEFAULTS[key];
+    if (el.type === "checkbox") el.checked = Boolean(value);
+    else if (el.tagName !== "SELECT" || [...el.options].some((o) => o.value === String(value))) el.value = value;
+  }
+}
+
+function saveFilters() {
+  const values = {};
+  for (const [key, el] of Object.entries(filterEls)) values[key] = el.type === "checkbox" ? el.checked : el.value;
+  saveStore(STORE.filters, values);
+}
+
+let tracker = loadStore(STORE.tracker, {}); // job_id -> { id, title, department, url, status, updated }
+let rejectedJobs = loadStore(STORE.rejected, []); // [{ id, title, department, reason, learn, ts }]
+if (typeof tracker !== "object" || Array.isArray(tracker)) tracker = {};
+if (!Array.isArray(rejectedJobs)) rejectedJobs = [];
+applyFilterValues(loadStore(STORE.filters, {}));
+
+const STATUSES = [
+  ["saved", "Saved"],
+  ["applied", "Applied"],
+  ["interviewing", "Interviewing"],
+  ["offer", "Offer"],
+  ["not_selected", "Not selected"],
+];
+const STATUS_LABEL = Object.fromEntries(STATUSES);
+
+// `learn` reasons also steer the ranking away from similar jobs. The rest only hide
+// the job (and, where it makes sense, tighten a filter), since the job itself is
+// the right kind of work.
+const REJECT_REASONS = [
+  ["field", "Wrong kind of work", true],
+  ["pay", "Pay is too low", false],
+  ["hours", "Too many hours", false],
+  ["location", "Wrong location", false],
+  ["expired", "Looks expired or fake", false],
+  ["other", "Just not interested", true],
+];
+const REJECT_LABEL = Object.fromEntries(REJECT_REASONS.map(([v, l]) => [v, l]));
 
 const PAGE_SIZE = 5;
 
@@ -234,6 +329,50 @@ function safeHref(url, schemes = ["http:", "https:"]) {
   }
 }
 
+const DAY_MS = 86400000;
+
+function parseIsoDate(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || "");
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+
+function daysFromToday(date) {
+  const now = new Date();
+  return Math.round((date - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / DAY_MS);
+}
+
+const formatDate = (date) => date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+function daysAgo(job) {
+  const posted = parseIsoDate(job.posted_date);
+  return posted ? -daysFromToday(posted) : null;
+}
+
+function relativeDays(n) {
+  return n <= 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
+}
+
+// Short form for the sidebar card.
+function postedShort(job) {
+  const n = daysAgo(job);
+  return n === null ? "" : n <= 0 ? "Posted today" : `${n}d ago`;
+}
+
+// Freshness signals for a posting: how old it is and whether a deadline is near.
+// Postings past a deadline or well past 90 days never reach the client.
+function trustTags(job) {
+  const tags = [];
+  const n = daysAgo(job);
+  if (n !== null && n <= 7) tags.push(`<span class="tag tag-good">New</span>`);
+  if (n !== null && n > 45) tags.push(`<span class="tag tag-warn">Posted ${n} days ago: confirm it's still open</span>`);
+  const deadline = parseIsoDate(job.deadline);
+  if (deadline) {
+    const left = daysFromToday(deadline);
+    tags.push(`<span class="tag ${left <= 7 ? "tag-warn" : ""}">Apply by ${formatDate(deadline)}${left <= 7 ? ` (${left <= 0 ? "today" : `${left}d left`})` : ""}</span>`);
+  }
+  return tags.join("");
+}
+
 function payTag(job) {
   const min = Number(job.pay_min);
   const max = Number(job.pay_max);
@@ -305,7 +444,8 @@ function locationText(onCampus) {
 // Sidebar card: just enough to scan — title, department, location, match.
 function renderListItem(job, index) {
   const pct = toPercent(job);
-  const meta = [locationText(job.on_campus), job.is_work_study === true ? "Work-Study" : ""].filter(Boolean).join(" · ");
+  const meta = [locationText(job.on_campus), job.is_work_study === true ? "Work-Study" : "", postedShort(job)].filter(Boolean).join(" · ");
+  const tracked = tracker[job.job_id];
   return `
     <li id="job-item-${index}" class="job-item" role="option" aria-selected="false" tabindex="-1" data-index="${index}">
       <span class="rank-dot mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-xs font-semibold">${index + 1}</span>
@@ -313,9 +453,116 @@ function renderListItem(job, index) {
         <p class="job-item-title">${escapeHtml(job.title)}</p>
         <p class="mt-0.5 truncate text-xs text-stone-600">${escapeHtml(job.department)}</p>
         ${meta ? `<p class="mt-0.5 text-xs text-stone-400">${escapeHtml(meta)}</p>` : ""}
+        ${tracked ? `<p class="mt-1 flex items-center gap-1.5 text-xs font-medium text-stone-600"><span class="status-dot" data-status="${escapeHtml(tracked.status)}"></span>${escapeHtml(STATUS_LABEL[tracked.status] || "")}</p>` : ""}
       </div>
       ${pct === null ? "" : `<span class="${badgeClass(pct)} h-fit shrink-0 whitespace-nowrap rounded-sm px-2 py-0.5 text-[11px] font-semibold">${pct}%</span>`}
     </li>`;
+}
+
+// The dealbreakers the current search was run with, in plain words.
+function activeFilterParts(query = currentQuery) {
+  if (!query) return [];
+  const parts = [];
+  if (query.job_type === "on_campus") parts.push("on-campus");
+  if (query.job_type === "off_campus") parts.push("off-campus");
+  if (query.remote === "remote_only") parts.push("remote/hybrid");
+  if (query.remote === "in_person_only") parts.push("in-person");
+  if (query.city) parts.push(`in ${query.city}`);
+  if (query.funding === "work_study") parts.push("work-study");
+  if (query.funding === "non_work_study") parts.push("not work-study");
+  if (query.min_pay !== null) parts.push(`$${query.min_pay}+/hr`);
+  if (query.listed_pay_only) parts.push("pay listed");
+  if (query.max_hours !== null) parts.push(`≤ ${query.max_hours} hrs/wk`);
+  if (query.hiring_period !== "all") parts.push(filterEls.hiringPeriod.selectedOptions[0]?.textContent.toLowerCase() || query.hiring_period);
+  if (query.exclude_keywords?.length) parts.push(`no "${query.exclude_keywords.join('", "')}"`);
+  return parts;
+}
+
+function chips(list, cls) {
+  return list.map((s) => `<span class="tag ${cls}">${escapeHtml(s)}</span>`).join("");
+}
+
+// "Why this was recommended": the similarity score plus the concrete skills behind it.
+function renderWhy(job, pct) {
+  const matched = job.matched_skills || [];
+  const missing = job.missing_skills || [];
+  const filters = activeFilterParts();
+  const hasSkills = matched.length || missing.length;
+  return `
+    <h3 class="mt-6 text-base font-semibold text-stone-900">Why this was recommended</h3>
+    ${pct === null ? "" : `
+    <div class="mt-2">
+      <div class="mb-1 flex justify-between text-xs text-stone-500"><span>Resume similarity</span><span>${pct}%</span></div>
+      <div class="h-1.5 overflow-hidden rounded-sm bg-stone-100"><div class="score-bar h-full rounded-sm" style="width: ${pct}%"></div></div>
+      <p class="mt-1.5 text-xs text-stone-500">How close your resume's wording is to this posting. It's a ranking signal, not a chance of getting hired.</p>
+    </div>`}
+    ${hasSkills ? `
+    <div class="mt-4 space-y-3 text-sm">
+      <div>
+        <p class="mb-1.5 font-medium text-stone-700">Skills your resume covers (${matched.length})</p>
+        <div class="flex flex-wrap gap-2">${matched.length ? chips(matched, "tag-good") : '<span class="text-xs text-stone-400">None of the posting\'s listed skills appear in your resume.</span>'}</div>
+      </div>
+      <div>
+        <p class="mb-1.5 font-medium text-stone-700">Skills the posting asks for that your resume doesn't mention (${missing.length})</p>
+        <div class="flex flex-wrap gap-2">${missing.length ? chips(missing, "tag-warn") : '<span class="text-xs text-stone-400">None. Your resume covers everything listed.</span>'}</div>
+      </div>
+      <p class="text-xs text-stone-400">Skills are matched by keyword. If you have one that's missing, add it to your resume; if you don't, that's a gap to weigh.</p>
+    </div>` : `<p class="mt-3 text-sm text-stone-500">This posting doesn't list skills we can recognise, so the match rests on its overall wording.</p>`}
+    <p class="mt-4 text-xs text-stone-500">${filters.length ? `Meets your dealbreakers: ${escapeHtml(filters.join(" · "))}.` : "No dealbreakers set."}</p>`;
+}
+
+function glanceRow(label, value) {
+  return value ? `<div><dt class="text-xs text-stone-400">${label}</dt><dd class="text-sm text-stone-800">${value}</dd></div>` : "";
+}
+
+// Pay, hours and listing-freshness facts up front, so a match is actionable without more research.
+function renderGlance(job) {
+  const min = Number(job.pay_min);
+  const max = Number(job.pay_max);
+  const fmt = (n) => `$${n % 1 ? n.toFixed(2) : n}`;
+  let pay = "";
+  if (Number.isFinite(min)) {
+    pay = `${Number.isFinite(max) && max > min ? `${fmt(min)}–${fmt(max)}` : fmt(min)}/hr`;
+    if (job.pay_is_estimated) pay += ` <span class="text-xs text-amber-700">(not listed; estimated at MA minimum wage)</span>`;
+  }
+  const known = (v) => (v && v !== "Not Specified" ? escapeHtml(v) : "");
+  const hours = known(job.hours_per_week);
+  const posted = parseIsoDate(job.posted_date);
+  const deadline = parseIsoDate(job.deadline);
+  const checked = job.last_seen ? new Date(job.last_seen) : null;
+  const n = daysAgo(job);
+  return `
+    <dl class="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 rounded-md border border-stone-200 bg-stone-50 p-4">
+      ${glanceRow("Pay", pay)}
+      ${glanceRow("Hours per week", hours ? (/hour|hr/i.test(hours) ? hours : `${hours} hrs`) : "")}
+      ${glanceRow("Hiring period", known(job.hiring_period))}
+      ${glanceRow("Location", [locationText(job.on_campus), known(job.city)].filter(Boolean).join(" · "))}
+      ${glanceRow("Posted", posted ? `${formatDate(posted)} (${relativeDays(n)})` : '<span class="text-stone-400">Date unavailable</span>')}
+      ${glanceRow("Application deadline", deadline ? formatDate(deadline) : '<span class="text-stone-400">None stated</span>')}
+      ${glanceRow("Last verified on UMass board", checked && !Number.isNaN(+checked) ? formatDate(checked) : "")}
+      ${glanceRow("Department", known(job.department))}
+    </dl>`;
+}
+
+function trackerControls(job) {
+  if (!job.job_id) return "";
+  const entry = tracker[job.job_id];
+  const options = STATUSES.map(([v, l]) => `<option value="${v}"${entry?.status === v ? " selected" : ""}>${l}</option>`).join("");
+  const rejectOptions = REJECT_REASONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+  return `
+    <div class="mt-3 flex flex-wrap items-center gap-2">
+      <label class="sr-only" for="track-select">Track this job</label>
+      <select id="track-select" class="mini-select" data-track>
+        <option value=""${entry ? " hidden" : " selected"} disabled>Track this job…</option>
+        ${options}
+        ${entry ? '<option value="__remove">Stop tracking</option>' : ""}
+      </select>
+      <label class="sr-only" for="reject-select">Mark as not a fit</label>
+      <select id="reject-select" class="mini-select" data-reject>
+        <option value="" selected disabled>Not a fit. Why?</option>
+        ${rejectOptions}
+      </select>
+    </div>`;
 }
 
 // Detail pane: the full posting for one job.
@@ -324,10 +571,10 @@ function renderDetail(job) {
   const postingHref = safeHref(job.url);
   const applyHref = safeHref(job.apply_url) || postingHref;
   const mailHref = safeHref(job.mailto_url, ["mailto:"]);
-  const skills = (job.skills || []).map((s) => `<span class="tag tag-accent">${escapeHtml(s)}</span>`).join("");
   const title = postingHref
     ? `<a href="${postingHref}" target="_blank" rel="noopener noreferrer" class="hover:underline">${escapeHtml(job.title)}</a>`
     : escapeHtml(job.title);
+  const remoteTag = job.remote_friendly ? `<span class="tag">Remote / hybrid option</span>` : "";
 
   return `
     <article class="job-detail-content">
@@ -341,39 +588,31 @@ function renderDetail(job) {
             <h2 class="text-xl font-semibold leading-snug text-stone-900 [overflow-wrap:anywhere]">${title}</h2>
             <p class="mt-1 text-sm text-stone-600">${escapeHtml(job.department)}</p>
           </div>
-          ${pct === null ? "" : `<span class="${badgeClass(pct)} shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-semibold">${pct}% Match</span>`}
+          ${pct === null ? "" : `<span class="${badgeClass(pct)} shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-semibold" title="Semantic similarity between your resume and this posting">${pct}% similar</span>`}
         </div>
         ${applyHref || mailHref ? `
         <div class="card-actions mt-4 flex flex-wrap gap-2">
           ${applyHref ? `<a href="${applyHref}" target="_blank" rel="noopener noreferrer" class="btn-maroon rounded-sm px-5 py-2 text-sm font-semibold">Apply Now ↗</a>` : ""}
           ${mailHref ? `<a href="${mailHref}" class="rounded-sm border border-maroon bg-white px-5 py-2 text-sm font-semibold text-maroon hover:bg-stone-50">Email Contact</a>` : ""}
         </div>` : ""}
+        ${trackerControls(job)}
       </div>
 
       <div class="px-4 py-5 sm:px-6">
         <div class="flex flex-wrap gap-2">
+          ${trustTags(job)}
           ${categoryTag(job)}
-          ${payTag(job)}
           ${workStudyTag(job.is_work_study)}
           ${locationTag(job.on_campus)}
-          ${hoursTag(job.hours_per_week)}
-          ${textTag(job.hiring_period)}
+          ${remoteTag}
         </div>
 
-        ${pct === null ? "" : `
-        <div class="mt-5">
-          <div class="mb-1 flex justify-between text-xs text-stone-500"><span>Resume match</span><span>${pct}%</span></div>
-          <div class="h-1.5 overflow-hidden rounded-sm bg-stone-100">
-            <div class="score-bar h-full rounded-sm" style="width: ${pct}%"></div>
-          </div>
-        </div>`}
+        ${renderGlance(job)}
+        ${renderWhy(job, pct)}
 
         <h3 class="mt-6 text-base font-semibold text-stone-900">About the job</h3>
         <p class="job-detail-desc mt-2 text-sm leading-relaxed text-stone-700">${escapeHtml(descriptionText(job)) || '<span class="text-stone-400">No description provided.</span>'}</p>
-
-        ${skills ? `
-        <h3 class="mt-6 text-base font-semibold text-stone-900">Skills</h3>
-        <div class="mt-2 flex flex-wrap gap-2">${skills}</div>` : ""}
+        <p class="mt-4 text-xs text-stone-400">Employer reviews, turnover and interview details aren't published for UMass student jobs, so none are shown. Contact the department if you have questions.</p>
       </div>
     </article>`;
 }
@@ -446,17 +685,48 @@ function onListKeydown(e) {
  * ------------------------------------------------------------------------ */
 
 function currentFilters() {
-  const minPay = filterEls.minPay.value;
+  const num = (el) => (el.value === "" ? null : Number(el.value));
   return {
     job_type: filterEls.jobType.value,
+    remote: filterEls.remote.value,
+    city: filterEls.city.value.trim() || null,
     funding: filterEls.funding.value,
-    min_pay: minPay === "" ? null : Number(minPay),
+    min_pay: num(filterEls.minPay),
+    listed_pay_only: filterEls.listedPay.checked,
+    max_hours: num(filterEls.maxHours),
+    hiring_period: filterEls.hiringPeriod.value,
+    exclude_keywords: filterEls.exclude.value.split(",").map((w) => w.trim()).filter(Boolean),
+    // Feedback loop: rejected jobs are hidden, and the "wrong kind of work" ones also re-rank results.
+    rejected_job_ids: rejectedJobs.filter((r) => r.learn).slice(-200).map((r) => r.id),
+    hidden_job_ids: rejectedJobs.filter((r) => !r.learn).slice(-200).map((r) => r.id),
   };
 }
 
 function hasActiveFilters() {
-  const f = currentFilters();
-  return f.job_type !== "all" || f.funding !== "all" || f.min_pay !== null;
+  return activeFilterParts(currentFilters()).length > 0 || rejectedJobs.length > 0;
+}
+
+const HIDDEN_LABELS = {
+  not_a_fit: "marked not a fit",
+  expired: "past their deadline",
+  stale: "posted over 90 days ago",
+  job_type: "by job type",
+  funding: "by funding type",
+  pay: "by pay",
+  hours: "by hours",
+  hiring_period: "by hiring period",
+  remote: "by work mode",
+  city: "by city",
+  keyword: "by excluded keywords",
+};
+
+// Makes dealbreakers visible: what each hard filter (and each freshness check) removed.
+function showFilterSummary(hiddenBy) {
+  const parts = Object.entries(hiddenBy || {})
+    .filter(([, n]) => n > 0)
+    .map(([reason, n]) => `${n} ${HIDDEN_LABELS[reason] || reason}`);
+  filterSummaryEl.classList.toggle("hidden", parts.length === 0);
+  filterSummaryEl.textContent = parts.length ? `Hidden: ${parts.join(", ")}.` : "";
 }
 
 async function fetchPage(query, offset, signal) {
@@ -548,6 +818,7 @@ async function findMatches() {
     if (id !== searchId) return;
     resultsEl.innerHTML = "";
     currentQuery = query;
+    showFilterSummary(data?.hidden_by);
     if (!data?.matches?.length) {
       resultsLayout.classList.add("hidden");
       showStatus(hasActiveFilters() ? "No jobs match these filters. Try loosening them." : "No matching jobs found.");
@@ -555,6 +826,9 @@ async function findMatches() {
     }
     hideStatus();
     appendPage(data);
+    observeSentinel(); // the observer may have fired during the skeleton phase
+    // Bring the two panes to the top of the viewport, LinkedIn-style.
+    if (!compactLayout.matches) resultsLayout.scrollIntoView({ block: "start", behavior: "smooth" });
   } catch (err) {
     if (err.name === "AbortError" || id !== searchId) return;
     resetResults();
@@ -571,9 +845,8 @@ async function loadMore() {
   try {
     const data = await fetchPage(currentQuery, nextOffset, activeController?.signal);
     if (id !== searchId) return; // a new search started while this page was loading
-    const firstNew = appendPage(data);
-    // Move to the first new card for keyboard / screen-reader users.
-    if (firstNew !== -1) selectJob(firstNew, { focusItem: true });
+    appendPage(data);
+    observeSentinel(); // still near the bottom (tall screen / few rows)? fetch again
   } catch (err) {
     if (err.name === "AbortError" || id !== searchId) return;
     resultsMetaEl.innerHTML = `<span class="text-red-600">Couldn't load more jobs: ${errorMessage(err)}</span>`;
@@ -581,6 +854,201 @@ async function loadMore() {
     if (id === searchId) setLoadMoreLoading(false);
   }
 }
+
+// Infinite scroll: fetch the next page when the bottom of the list nears the
+// visible area of the list pane. The button stays as a manual fallback.
+const sentinel = document.getElementById("load-more-sentinel");
+let sentinelObserver = null;
+function observeSentinel() {
+  sentinelObserver?.disconnect();
+  // Wide layout: the list pane scrolls itself. Narrow layout: the page scrolls.
+  sentinelObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) loadMore();
+    },
+    {
+      root: compactLayout.matches ? null : document.getElementById("jobs-list-scroll"),
+      rootMargin: "0px 0px 300px 0px",
+    }
+  );
+  sentinelObserver.observe(sentinel);
+}
+compactLayout.addEventListener("change", observeSentinel);
+observeSentinel();
+
+/* ------------------------------------------------------------------------ *
+ * Application tracker, "not a fit" feedback, privacy controls (all local)
+ * ------------------------------------------------------------------------ */
+
+let toastTimer = null;
+function toast(message) {
+  let el = document.getElementById("toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "toast";
+    el.setAttribute("role", "status");
+    el.className = "fixed bottom-4 left-1/2 z-50 max-w-md -translate-x-1/2 rounded-md bg-stone-900 px-4 py-3 text-sm text-white shadow-lg";
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 6000);
+}
+
+function refreshJobViews(index) {
+  const li = document.getElementById(`job-item-${index}`);
+  if (li) {
+    const selected = li.getAttribute("aria-selected");
+    li.outerHTML = renderListItem(jobs[index], index);
+    const fresh = document.getElementById(`job-item-${index}`);
+    fresh.setAttribute("aria-selected", selected);
+    fresh.setAttribute("tabindex", selected === "true" ? "0" : "-1");
+  }
+  if (index === selectedIndex) {
+    const top = detailEl.scrollTop;
+    detailEl.innerHTML = renderDetail(jobs[index]);
+    detailEl.scrollTop = top;
+    if (detailEl.classList.contains("is-open")) detailEl.querySelector("[data-close-detail]")?.focus({ preventScroll: true });
+  }
+}
+
+function setTrackedStatus(job, status) {
+  if (!job.job_id) return;
+  if (status === "__remove") delete tracker[job.job_id];
+  else {
+    tracker[job.job_id] = {
+      id: job.job_id, title: job.title, department: job.department,
+      url: job.apply_url || job.url || "", status, updated: new Date().toISOString(),
+    };
+  }
+  saveStore(STORE.tracker, tracker);
+  renderTracker();
+}
+
+function renderTracker() {
+  const entries = Object.values(tracker).sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
+  trackerPanel.classList.toggle("hidden", entries.length === 0);
+  trackerListEl.innerHTML = entries.map((e) => {
+    const href = safeHref(e.url);
+    const title = href
+      ? `<a href="${href}" target="_blank" rel="noopener noreferrer" class="font-medium text-stone-900 hover:underline">${escapeHtml(e.title)}</a>`
+      : `<span class="font-medium text-stone-900">${escapeHtml(e.title)}</span>`;
+    const options = STATUSES.map(([v, l]) => `<option value="${v}"${e.status === v ? " selected" : ""}>${l}</option>`).join("");
+    const updated = new Date(e.updated);
+    return `
+      <li class="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+        <span class="status-dot" data-status="${escapeHtml(e.status)}"></span>
+        <div class="min-w-0 flex-1 text-sm">
+          <p class="truncate">${title}</p>
+          <p class="truncate text-xs text-stone-500">${escapeHtml(e.department)}${Number.isNaN(+updated) ? "" : ` · updated ${formatDate(updated)}`}</p>
+        </div>
+        <select class="mini-select" data-tracker-status="${escapeHtml(e.id)}" aria-label="Status for ${escapeHtml(e.title)}">${options}</select>
+        <button type="button" class="text-xs text-stone-500 hover:text-maroon" data-tracker-remove="${escapeHtml(e.id)}">Remove</button>
+      </li>`;
+  }).join("");
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  // Leading = + - @ would be read as a formula by spreadsheet apps.
+  const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function exportTrackerCsv() {
+  const rows = [["Title", "Department", "Status", "Link", "Last updated"]];
+  Object.values(tracker).forEach((e) => rows.push([e.title, e.department, STATUS_LABEL[e.status] || e.status, e.url, e.updated]));
+  const blob = new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\n")], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "umass-job-applications.csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function renderRejected() {
+  rejectedPanel.classList.toggle("hidden", rejectedJobs.length === 0);
+  document.getElementById("rejected-count").textContent = rejectedJobs.length ? `(${rejectedJobs.length})` : "";
+  rejectedListEl.innerHTML = [...rejectedJobs].reverse().map((r) => `
+    <li class="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
+      <div class="min-w-0 flex-1">
+        <p class="truncate text-stone-800">${escapeHtml(r.title)}</p>
+        <p class="truncate text-xs text-stone-500">${escapeHtml(r.department)} · ${escapeHtml(REJECT_LABEL[r.reason] || "Not a fit")}</p>
+      </div>
+      <button type="button" class="text-xs font-medium text-maroon hover:underline" data-restore="${escapeHtml(r.id)}">Restore</button>
+    </li>`).join("");
+}
+
+// Turn a rejection reason into a hard filter when it says something about a preference,
+// so the same kind of job doesn't come back. Returns a message describing the change.
+function tightenFilter(job, reason) {
+  const pick = (el, values, choose) => {
+    const value = choose(values);
+    if (value === undefined) return false;
+    el.value = String(value);
+    return true;
+  };
+  if (reason === "pay") {
+    const top = Number(job.pay_max ?? job.pay_min);
+    const options = [...filterEls.minPay.options].map((o) => Number(o.value)).filter((v) => v > 0);
+    if (Number.isFinite(top) && pick(filterEls.minPay, options, (vs) => vs.find((v) => v > top))) {
+      return `Minimum pay set to $${filterEls.minPay.value}+/hr.`;
+    }
+  } else if (reason === "hours") {
+    const lowest = Number(String(job.hours_per_week || "").match(/\d+(?:\.\d+)?/)?.[0]);
+    const options = [...filterEls.maxHours.options].map((o) => Number(o.value)).filter((v) => v > 0);
+    if (Number.isFinite(lowest) && pick(filterEls.maxHours, options, (vs) => [...vs].reverse().find((v) => v < lowest))) {
+      return `Max hours set to ${filterEls.maxHours.value}/week.`;
+    }
+  } else if (reason === "location" && job.on_campus !== undefined && job.on_campus !== null) {
+    filterEls.jobType.value = job.on_campus ? "off_campus" : "on_campus";
+    return `Showing ${job.on_campus ? "off-campus" : "on-campus"} jobs only.`;
+  }
+  return "";
+}
+
+function rejectJob(job, reason) {
+  if (!job.job_id) return;
+  const learn = REJECT_REASONS.find(([v]) => v === reason)?.[2] ?? false;
+  rejectedJobs = rejectedJobs.filter((r) => r.id !== job.job_id);
+  rejectedJobs.push({ id: job.job_id, title: job.title, department: job.department, reason, learn, ts: Date.now() });
+  saveStore(STORE.rejected, rejectedJobs);
+
+  const change = tightenFilter(job, reason);
+  if (change) saveFilters();
+  renderRejected();
+  toast(["Got it. Hidden, and results re-ranked.", change, learn ? "Similar jobs will rank lower." : ""].filter(Boolean).join(" "));
+  findMatches();
+}
+
+function restoreJob(id) {
+  rejectedJobs = rejectedJobs.filter((r) => r.id !== id);
+  saveStore(STORE.rejected, rejectedJobs);
+  renderRejected();
+  if (hasSearched) findMatches();
+}
+
+function resetFilters() {
+  applyFilterValues({});
+  saveFilters();
+  if (hasSearched) findMatches();
+}
+
+function eraseLocalData() {
+  if (!window.confirm("Erase your saved filters, application tracker and \"not a fit\" feedback from this browser? This can't be undone.")) return;
+  clearStores();
+  tracker = {};
+  rejectedJobs = [];
+  applyFilterValues({});
+  renderTracker();
+  renderRejected();
+  if (hasSearched) findMatches();
+  toast("Everything stored in this browser has been erased.");
+}
+
+renderTracker();
+renderRejected();
 
 /* ------------------------------------------------------------------------ *
  * Event wiring
@@ -596,9 +1064,46 @@ resumeEl.addEventListener("keydown", (e) => {
 // just wait to be sent with it.
 Object.values(filterEls).forEach((el) =>
   el.addEventListener("change", () => {
+    saveFilters();
     if (hasSearched) findMatches();
   })
 );
+document.getElementById("reset-filters").addEventListener("click", resetFilters);
+document.getElementById("clear-data").addEventListener("click", eraseLocalData);
+document.getElementById("tracker-export").addEventListener("click", exportTrackerCsv);
+
+// Delegated: the detail pane is re-rendered, so its selects can't hold listeners.
+detailEl.addEventListener("change", (e) => {
+  const job = jobs[selectedIndex];
+  if (!job) return;
+  if (e.target.matches("[data-track]")) {
+    setTrackedStatus(job, e.target.value);
+    refreshJobViews(selectedIndex);
+  } else if (e.target.matches("[data-reject]")) {
+    rejectJob(job, e.target.value);
+  }
+});
+
+trackerListEl.addEventListener("change", (e) => {
+  const id = e.target.dataset.trackerStatus;
+  if (!id || !tracker[id]) return;
+  tracker[id] = { ...tracker[id], status: e.target.value, updated: new Date().toISOString() };
+  saveStore(STORE.tracker, tracker);
+  renderTracker();
+  jobs.forEach((job, i) => job.job_id === id && refreshJobViews(i));
+});
+trackerListEl.addEventListener("click", (e) => {
+  const id = e.target.closest("[data-tracker-remove]")?.dataset.trackerRemove;
+  if (!id) return;
+  delete tracker[id];
+  saveStore(STORE.tracker, tracker);
+  renderTracker();
+  jobs.forEach((job, i) => job.job_id === id && refreshJobViews(i));
+});
+rejectedListEl.addEventListener("click", (e) => {
+  const id = e.target.closest("[data-restore]")?.dataset.restore;
+  if (id) restoreJob(id);
+});
 
 resultsEl.addEventListener("click", (e) => {
   const item = e.target.closest(".job-item");

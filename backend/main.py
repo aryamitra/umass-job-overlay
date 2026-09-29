@@ -12,12 +12,16 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 import asyncio
+import json
 import logging
+import re
+from datetime import date, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Literal, Optional
 
+import numpy as np
 import torch
 import uvicorn
 from dotenv import load_dotenv
@@ -26,6 +30,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sentence_transformers import SentenceTransformer
 from supabase import create_client
+
+from skills import extract_skills
 
 # Load .env file
 load_dotenv()
@@ -44,6 +50,19 @@ MODEL_NAME = "all-MiniLM-L6-v2"
 # Keep it >= the number of rows in umass_jobs so every job is reachable via "Load More".
 CANDIDATE_POOL = 1000
 MAX_PAGE_SIZE = 25
+# Postings older than this are stale / reposted ghosts. The scraper prunes them too;
+# this keeps rows from an old scrape from showing up between runs.
+MAX_POSTING_AGE_DAYS = 90
+# How strongly jobs the user marked "not a fit" push the ranking away from similar jobs.
+REJECT_WEIGHT = 0.6
+
+HIRING_PERIODS = {
+    "fall_only": "fall semester only",
+    "spring_only": "spring semester only",
+    "summer": "summer",
+    "academic_year": "academic year",
+    "entire_year": "entire year",
+}
 
 # Every model call (load, warm-up, encode) runs on this one dedicated thread, so
 # torch never sees a different thread than the one it was initialised on and the
@@ -82,25 +101,112 @@ def query_matches(embedding: list[float]) -> list[dict]:
     return response.data or []
 
 
-def passes_filters(row: dict, request: "MatchRequest") -> bool:
+@lru_cache(maxsize=32)
+def _rejected_centroid(job_ids: tuple[str, ...]) -> Optional[tuple[float, ...]]:
+    """Mean embedding of the jobs the user marked "not a fit" (the client only sends their IDs)."""
+    rows = state["supabase"].table("umass_jobs").select("embedding").in_("job_id", list(job_ids)).execute().data or []
+    vectors = [json.loads(r["embedding"]) if isinstance(r["embedding"], str) else r["embedding"] for r in rows if r.get("embedding")]
+    if not vectors:
+        return None
+    return tuple(np.mean(np.array(vectors, dtype=float), axis=0).tolist())
+
+
+def rank_matches(embedding: list[float], rejected_ids: list[str]) -> list[dict]:
+    """Rank jobs for a resume, steering away from jobs the user rejected (Rocchio-style relevance feedback).
+
+    Ordering uses `resume - w * mean(rejected)`; the displayed score is always the plain
+    resume-to-job similarity so it stays honest.
+    """
+    scored = query_matches(embedding)
+    if not rejected_ids:
+        return scored
+    try:
+        centroid = _rejected_centroid(tuple(sorted(set(rejected_ids))))
+    except Exception as e:
+        log.warning("Could not load rejected-job embeddings, ranking without feedback: %s", e)
+        return scored
+    if centroid is None:
+        return scored
+
+    adjusted = np.array(embedding) - REJECT_WEIGHT * np.array(centroid)
+    adjusted = (adjusted / (np.linalg.norm(adjusted) or 1.0)).tolist()
+    order = {row["job_id"]: rank for rank, row in enumerate(query_matches(adjusted))}
+    return sorted(scored, key=lambda row: order.get(row["job_id"], len(order)))
+
+
+NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def hours_range(text: Optional[str]) -> Optional[tuple[float, float]]:
+    numbers = [float(n) for n in NUMBER_RE.findall(text or "")]
+    return (min(numbers), max(numbers)) if numbers else None
+
+
+def reject_reason(row: dict, request: "MatchRequest", today: date) -> Optional[str]:
+    """Why a job is hidden, or None to show it. Filters are hard: a job that doesn't
+    say (unknown pay, hours, city...) is hidden too rather than given the benefit of the doubt."""
+    if row.get("job_id") in request.hidden_ids:
+        return "not_a_fit"
+
+    deadline = row.get("deadline")
+    if deadline and date.fromisoformat(str(deadline)[:10]) < today:
+        return "expired"
+    posted = row.get("posted_date")
+    if posted and (today - date.fromisoformat(str(posted)[:10])) > timedelta(days=MAX_POSTING_AGE_DAYS):
+        return "stale"
+
     if request.job_type == "on_campus" and row.get("on_campus") is not True:
-        return False
+        return "job_type"
     if request.job_type == "off_campus" and row.get("on_campus") is not False:
-        return False
+        return "job_type"
     if request.funding == "work_study" and row.get("is_work_study") is not True:
-        return False
+        return "funding"
     if request.funding == "non_work_study" and row.get("is_work_study") is not False:
-        return False
-    if request.min_pay is not None:
+        return "funding"
+
+    if request.min_pay is not None or request.listed_pay_only:
+        if row.get("pay_is_estimated") is not False and request.listed_pay_only:
+            return "pay"  # no pay listed on the posting; the stored number is only an estimate
         # A job qualifies when the top of its pay range reaches the requested rate.
         top = row.get("pay_max") if row.get("pay_max") is not None else row.get("pay_min")
-        if top is None or float(top) < request.min_pay:
-            return False
-    return True
+        if request.min_pay is not None and (top is None or float(top) < request.min_pay):
+            return "pay"
+
+    if request.max_hours is not None:
+        hours = hours_range(row.get("hours_per_week"))
+        # Hours the job needs at minimum must fit within what the student can give.
+        if hours is None or hours[0] > request.max_hours:
+            return "hours"
+
+    if request.hiring_period != "all":
+        period = (row.get("hiring_period") or "").lower()
+        if HIRING_PERIODS[request.hiring_period] not in period:
+            return "hiring_period"
+
+    if request.remote == "remote_only" and not row.get("remote_friendly"):
+        return "remote"
+    if request.remote == "in_person_only" and row.get("remote_friendly"):
+        return "remote"
+
+    if request.city:
+        city = (row.get("city") or "").lower()
+        if request.city.lower() not in city:
+            return "city"
+
+    if request.exclude_keywords:
+        haystack = " ".join(str(row.get(k) or "") for k in ("title", "department", "description")).lower()
+        if any(word in haystack for word in request.exclude_keywords):
+            return "keyword"
+    return None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        raise RuntimeError(
+            "SUPABASE_URL and SUPABASE_KEY are not set. Copy .env.example to .env "
+            "and fill in your Supabase project values."
+        )
     loop = asyncio.get_running_loop()
     state["model"] = await loop.run_in_executor(model_executor, load_model)
     state["supabase"] = create_client(SUPABASE_URL, SUPABASE_KEY)
@@ -126,8 +232,23 @@ class MatchRequest(BaseModel):
     job_type: Literal["all", "on_campus", "off_campus"] = "all"
     funding: Literal["all", "work_study", "non_work_study"] = "all"
     min_pay: Optional[float] = Field(default=None, ge=0)
+    listed_pay_only: bool = False
+    max_hours: Optional[float] = Field(default=None, ge=0)
+    hiring_period: Literal["all", "fall_only", "spring_only", "summer", "academic_year", "entire_year"] = "all"
+    remote: Literal["all", "remote_only", "in_person_only"] = "all"
+    city: Optional[str] = Field(default=None, max_length=60)
+    exclude_keywords: list[str] = Field(default_factory=list, max_length=20)
+    # Jobs the user marked "not a fit": rejected_job_ids are hidden AND steer the ranking away
+    # from similar jobs; hidden_job_ids (rejected for pay/hours/etc.) are only hidden.
+    rejected_job_ids: list[str] = Field(default_factory=list, max_length=200)
+    hidden_job_ids: list[str] = Field(default_factory=list, max_length=200)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=10, ge=1, le=MAX_PAGE_SIZE)
+
+
+    @property
+    def hidden_ids(self) -> set[str]:
+        return set(self.rejected_job_ids) | set(self.hidden_job_ids)
 
 
 class JobMatch(BaseModel):
@@ -149,6 +270,12 @@ class JobMatch(BaseModel):
     hours_per_week: Optional[str] = None
     hiring_period: Optional[str] = None
     city: Optional[str] = None
+    posted_date: Optional[str] = None
+    deadline: Optional[str] = None
+    remote_friendly: Optional[bool] = None
+    last_seen: Optional[str] = None
+    matched_skills: list[str] = []
+    missing_skills: list[str] = []
     search_score: float
 
 
@@ -157,6 +284,7 @@ class MatchResponse(BaseModel):
     offset: int
     total: int  # matches remaining after filters, across all pages
     has_more: bool
+    hidden_by: dict[str, int] = {}  # jobs removed by each filter, so a dealbreaker's effect is visible
 
 
 @app.get("/")
@@ -170,34 +298,48 @@ async def match(request: MatchRequest):
     if not resume:
         raise HTTPException(status_code=400, detail="Resume text is empty.")
 
+    request.exclude_keywords = [w.strip().lower() for w in request.exclude_keywords if w.strip()]
+    request.city = (request.city or "").strip() or None
+
     loop = asyncio.get_running_loop()
     embedding = await loop.run_in_executor(model_executor, embed, resume)
 
     try:
         rows = await asyncio.wait_for(
-            loop.run_in_executor(io_executor, query_matches, embedding), timeout=15
+            loop.run_in_executor(io_executor, rank_matches, embedding, request.rejected_job_ids), timeout=15
         )
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="Supabase query timed out.")
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Supabase query failed: {e}")
 
-    filtered = [row for row in rows if passes_filters(row, request)]
+    today = date.today()
+    filtered, hidden_by = [], {}
+    for row in rows:
+        reason = reject_reason(row, request, today)
+        if reason:
+            hidden_by[reason] = hidden_by.get(reason, 0) + 1
+        else:
+            filtered.append(row)
     page = filtered[request.offset : request.offset + request.limit]
 
+    resume_skills = set(extract_skills(resume))
     fields = set(JobMatch.model_fields if hasattr(JobMatch, "model_fields") else JobMatch.__fields__)
-    matches = [
-        JobMatch(
+    matches = []
+    for row in page:
+        job_skills = row.get("skills") or []
+        matches.append(JobMatch(
             **{k: v for k, v in row.items() if k in fields and v is not None and k != "search_score"},
+            matched_skills=[s for s in job_skills if s in resume_skills],
+            missing_skills=[s for s in job_skills if s not in resume_skills],
             search_score=round(row.get("search_score", row.get("similarity", 0.0)), 4),
-        )
-        for row in page
-    ]
+        ))
     return MatchResponse(
         matches=matches,
         offset=request.offset,
         total=len(filtered),
         has_more=request.offset + len(page) < len(filtered),
+        hidden_by=hidden_by,
     )
 
 

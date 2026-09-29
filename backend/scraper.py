@@ -19,6 +19,7 @@ import re
 import sys
 import threading
 import time
+from datetime import date, datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 from urllib.parse import parse_qs, quote, urljoin, urlparse
@@ -27,8 +28,12 @@ import requests
 import torch
 from bs4 import BeautifulSoup, Tag
 from sentence_transformers import SentenceTransformer, util
+from dotenv import load_dotenv
 from supabase import create_client
 
+from skills import extract_skills
+
+load_dotenv()
 torch.set_num_threads(1)
 
 # lxml's C parser is several times faster than the pure-Python html.parser.
@@ -41,8 +46,10 @@ except ImportError:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("scraper")
 
-SUPABASE_URL = "https://fgocjegvvpkbgptigqzc.supabase.co"
-SUPABASE_KEY = "sb_publishable_pIN1VXiiXFUPRQ96k09I5A_6pv8agaU"
+# The scraper writes, so it needs the secret service_role key (bypasses RLS). Keep it
+# in .env only; the API and frontend must never see it.
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
 TABLE = "umass_jobs"
 
 BASE_URL = "https://yes.umass.edu"
@@ -77,6 +84,12 @@ FALLBACK_TEXT = "Not Specified"
 MA_MIN_WAGE = 15.00           # Massachusetts minimum wage: pay floor when a posting lists none
 PAY_RANGE = (5.0, 75.0)       # plausible hourly rates; drops "$500 bonus"-style amounts
 
+# A posting older than this is treated as a stale / reposted ghost and not published.
+MAX_POSTING_AGE_DAYS = 90
+# Refuse to prune when the scrape would delete more than this share of the table
+# (a broken scrape should not wipe the database).
+MAX_PRUNE_SHARE = 0.5
+
 SUMMARY_SENTENCES = 2
 SUMMARY_MAX = 300
 SHORT_MAX = 160
@@ -90,6 +103,15 @@ WORK_STUDY_RE = re.compile(r"\b(federal\s+)?work[\s-]?study\b|\bFWS\b", re.I)
 NOT_WORK_STUDY_RE = re.compile(r"\b(non|not)[\s-]?work[\s-]?study\b|\bwork[\s-]?study\s*(not required|:\s*no)\b", re.I)
 OFF_CAMPUS_RE = re.compile(r"\boff[\s-]?campus\b", re.I)
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
+DATE_PATTERN = rf"\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?|(?:{MONTHS})[a-z]*\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?"
+DEADLINE_RE = re.compile(
+    r"\b(?:deadline|apply by|applications?\s+(?:are\s+)?(?:due|accepted\s+(?:until|through))|closing date|(?:position|posting|applications?)\s+closes?|open until|must apply by|due by)"
+    rf"\W{{1,20}}(?:is\s+|on\s+)?(?:by\s+)?({DATE_PATTERN})",
+    re.I,
+)
+REMOTE_RE = re.compile(r"\bremote(?:ly)?\b(?!\s+control)|\bhybrid\b|telework|virtual (?:position|role|job|tutoring|work|internship)", re.I)
+NOT_REMOTE_RE = re.compile(r"\b(?:not|non|no)[\s-]remote|in[\s-]person only|on[\s-]site only", re.I)
 MONEY_RE = re.compile(r"\$\s?(\d{1,3}(?:\.\d{1,2})?)")
 NUMBER_RE = re.compile(r"\d{1,3}(?:\.\d{1,2})?")
 PAY_CONTEXT_RE = re.compile(r"\b(hour|hourly|hr|wage|pay|rate)\b", re.I)
@@ -118,44 +140,6 @@ FLUFF_RE = re.compile(
     re.I,
 )
 
-# Core tasks / tools surfaced in the summary and the `skills` column.
-SKILL_PATTERNS = [
-    ("Python", r"\bpython\b"),
-    ("Java", r"\bjava\b(?!script)"),
-    ("JavaScript", r"\bjavascript\b"),
-    ("HTML/CSS", r"\bhtml\b|\bcss\b"),
-    ("SQL", r"\bsql\b"),
-    ("Excel", r"\bexcel\b|spreadsheet"),
-    ("Microsoft Office", r"microsoft office|\bms office\b|\bword\b.*\bpowerpoint\b"),
-    ("Google Workspace", r"google (?:docs|sheets|drive|workspace)"),
-    ("Adobe Creative Suite", r"\badobe\b|photoshop|illustrator|indesign|premiere"),
-    ("Canva", r"\bcanva\b"),
-    ("Graphic Design", r"graphic|design(?:ing)? (?:flyers|posters|graphics)"),
-    ("Video Editing", r"video (?:editing|production)"),
-    ("Social Media", r"social media|instagram|tiktok"),
-    ("Web Development", r"wordpress|web ?site (?:updates|maintenance)|web development"),
-    ("IT Support", r"help ?desk|troubleshoot|tech(?:nical)? support|it support"),
-    ("Data Entry", r"data entry"),
-    ("Research", r"\bresearch\b"),
-    ("Customer Service", r"customer service|greet|front[- ]of[- ]house|hospitality"),
-    ("Cash Handling", r"\bcash\b|register|point of sale|\bpos\b|payments"),
-    ("Food Prep", r"food prep|prep cook|line cook|kitchen"),
-    ("Food Service", r"\bserver?s?\b|food service|dining|wait staff"),
-    ("Childcare", r"child ?care|babysit|nanny|toddler|\bkids\b|children"),
-    ("Tutoring", r"\btutor"),
-    ("Instruction", r"\binstruct|\bteach|lesson plan"),
-    ("CPR/First Aid", r"\bcpr\b|first aid|\baed\b"),
-    ("Lifeguard Certification", r"lifeguard"),
-    ("Driving", r"driver'?s license|driving record|own transportation|\bdrive\b"),
-    ("Lab Skills", r"laborator|\blab\b|beaker|lab safety"),
-    ("Cleaning", r"\bclean(?:ing|s|ed)?\b(?!\s+driving)|sanitiz|dish"),
-    ("Physical Labor", r"lifting|landscap|yard ?work|gardening|garden (?:beds|work|tasks)|hauling|digging"),
-    ("Event Support", r"\bevents?\b"),
-    ("Office Admin", r"clerical|filing|reception|front desk|office work"),
-    ("Scheduling", r"(?:manag|coordinat|maintain|handl)\w*\s+(?:the\s+|a\s+)?schedul|\bschedul\w*\s+(?:appointments|meetings|posts|content|events)"),
-    ("Bilingual", r"bilingual|spanish|mandarin|portuguese"),
-]
-SKILL_REGEXES = [(name, re.compile(pattern, re.I)) for name, pattern in SKILL_PATTERNS]
 
 JOB_ID_RE = re.compile(r"\b(?:job\s*id(?:\s*number)?|job\s*(?:#|number)|posting\s*(?:id|#))\s*[:#]?\s*([A-Z0-9-]{3,})", re.I)
 
@@ -167,6 +151,7 @@ FIELD_ALIASES = {
     "work_study": ["is_work_study", "workstudy", "work_study", "fws", "federalworkstudy", "fundingtype", "type"],
     "location": ["location", "campus", "worklocation", "on_campus", "oncampus"],
     "url": ["url", "link", "detailurl", "href"],
+    "posted": ["postingdate", "posteddate", "dateposted", "posted", "postdate"],
 }
 
 
@@ -174,6 +159,29 @@ FIELD_ALIASES = {
 
 def clean(text: Optional[str]) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
+
+
+def parse_date(value: Optional[str], today: Optional[date] = None) -> Optional[date]:
+    """Parse '09/28/2026', '2026-09-28' or 'Oct 3' style dates. Missing years mean the next occurrence."""
+    text = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", clean(value)).replace(".", "")
+    text = re.sub(r"\bsept\b", "sep", text, flags=re.I)
+    if not text:
+        return None
+    today = today or date.today()
+    for fmt in ("%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d", "%b %d, %Y", "%b %d %Y", "%B %d, %Y", "%B %d %Y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            pass
+    for fmt in ("%m/%d", "%b %d", "%B %d"):
+        try:
+            parsed = datetime.strptime(f"{text} 2000", f"{fmt} %Y")  # 2000 is a leap year: keeps Feb 29 valid
+        except ValueError:
+            continue
+        candidate = parsed.date().replace(year=today.year)
+        # A month/day with no year that is well in the past means next year's date.
+        return candidate.replace(year=today.year + 1) if candidate < today - timedelta(days=180) else candidate
+    return None
 
 
 def norm_key(key: str) -> str:
@@ -222,7 +230,7 @@ def fallback_job_id(title: str, department: str) -> str:
     return f"UM-{digest.upper()}"
 
 
-def make_job(raw_id, title, department, description, work_study, location, url, context_text="") -> Optional[dict]:
+def make_job(raw_id, title, department, description, work_study, location, url, context_text="", posted=None) -> Optional[dict]:
     title = clean(str(title or ""))
     if not title:
         return None
@@ -242,6 +250,7 @@ def make_job(raw_id, title, department, description, work_study, location, url, 
         "description": description,
         "is_work_study": detect_work_study(work_study, text_blob),
         "on_campus": detect_on_campus(location, text_blob),
+        "posted_date": parse_date(posted),
         "_url": url,
     }
 
@@ -350,7 +359,7 @@ def jobs_from_table(soup: BeautifulSoup) -> list[dict]:
             jobs.append(make_job(
                 pick(record, "job_id"), pick(record, "title"), pick(record, "department"),
                 pick(record, "description"), pick(record, "work_study"), pick(record, "location"),
-                url, clean(row.get_text(" ")),
+                url, clean(row.get_text(" ")), posted=pick(record, "posted"),
             ))
     return [j for j in jobs if j]
 
@@ -401,6 +410,7 @@ def enrich_with_detail_page(job: dict) -> None:
     """Pull the full description and labelled fields from the posting's own page."""
     url = job.get("_url")
     job["_fields"] = {}
+    job["_verified"] = True
     if not url or url.rstrip("/") == SEARCH_URL:
         return
     try:
@@ -408,6 +418,7 @@ def enrich_with_detail_page(job: dict) -> None:
         resp.raise_for_status()
     except requests.RequestException as e:
         log.warning("Could not load details for %s: %s", job["title"], e)
+        job["_verified"] = False
         return
     finally:
         time.sleep(REQUEST_DELAY)
@@ -420,6 +431,8 @@ def enrich_with_detail_page(job: dict) -> None:
     page_text = clean(main.get_text(" "))
     fields = parse_detail_fields(page_text)
     job["_fields"] = fields
+    # A posting page that loads but has no Job ID / Title is a "not found" or closed page.
+    job["_verified"] = bool(fields.get("Job ID number") or fields.get("Title"))
 
     if fields.get("Job ID number") and job["job_id"].startswith("UM-"):
         job["job_id"] = fields["Job ID number"]
@@ -491,10 +504,6 @@ def parse_pay(pay_field: str, description: str) -> tuple[float, float, bool]:
     return min(amounts), max(amounts), False
 
 
-def extract_skills(text: str) -> list[str]:
-    return [name for name, regex in SKILL_REGEXES if regex.search(text)]
-
-
 def normalize_site(value: Optional[str]) -> Optional[str]:
     for token in re.split(r"[\s,]+", provided(value) or ""):
         if SITE_RE.match(token):
@@ -509,6 +518,39 @@ def build_mailto(email: Optional[str], title: str, job_id: str) -> str:
         f"(Job ID {job_id}) listed on the Student Employment job board.\n\nThank you,\n"
     )
     return f"mailto:{quote(email or '', safe='@')}?subject={quote(subject)}&body={quote(body)}"
+
+
+def find_deadline(description: str) -> Optional[date]:
+    """Application deadline mentioned in the posting text. The board has no deadline field, so this is best effort."""
+    match = DEADLINE_RE.search(description or "")
+    if not match:
+        return None
+    return parse_date(match.group(1))
+
+
+def is_open(job: dict, today: date) -> tuple[bool, str]:
+    """Whether a posting should be published, with the reason when not."""
+    if job.get("deadline") and job["deadline"] < today:
+        return False, "past deadline"
+    posted = job.get("posted_date")
+    if posted and (today - posted).days > MAX_POSTING_AGE_DAYS:
+        return False, f"posted over {MAX_POSTING_AGE_DAYS} days ago"
+    return True, ""
+
+
+def dedupe(jobs: list[dict]) -> list[dict]:
+    """Same title + department + description under different IDs is a repost: keep the newest."""
+    def key(job: dict) -> str:
+        blob = f"{job['title']}|{job['department']}|{clean(job['description'])[:400]}".lower()
+        return hashlib.sha1(blob.encode()).hexdigest()
+
+    newest: dict[str, dict] = {}
+    for job in jobs:
+        k = key(job)
+        current = newest.get(k)
+        if current is None or (job.get("posted_date") or date.min) > (current.get("posted_date") or date.min):
+            newest[k] = job
+    return list(newest.values())
 
 
 def finalize_job(job: dict) -> None:
@@ -529,6 +571,9 @@ def finalize_job(job: dict) -> None:
     job["hiring_period"] = provided(fields.get("Hiring Period")) or FALLBACK_TEXT
     job["city"] = provided(fields.get("City")) or ("Amherst" if job["on_campus"] else FALLBACK_TEXT)
     job["skills"] = extract_skills(f"{job['title']} {description}")
+
+    job["deadline"] = find_deadline(description)
+    job["remote_friendly"] = bool(REMOTE_RE.search(f"{job['title']} {description}")) and not NOT_REMOTE_RE.search(description)
 
 
 # Label order on a yes.umass.edu posting page. Head labels are located from the
@@ -574,7 +619,7 @@ def parse_detail_fields(page_text: str) -> dict:
 
 # ---------- pipeline ----------
 
-def scrape() -> list[dict]:
+def scrape() -> tuple[list[dict], set[str]]:
     session = get_session()
     log.info("Fetching %s (parser: %s)", SEARCH_URL, PARSER)
     resp = session.get(SEARCH_URL, timeout=30)
@@ -582,7 +627,7 @@ def scrape() -> list[dict]:
 
     if "login" in resp.url.lower() or "sso" in resp.url.lower() or "shibboleth" in resp.url.lower():
         log.error("Redirected to a login page (%s). The job portal requires a signed-in session.", resp.url)
-        return []
+        return [], set()
 
     soup = BeautifulSoup(resp.text, PARSER)
     jobs = jobs_from_table(soup) or jobs_from_cards(soup)
@@ -597,13 +642,33 @@ def scrape() -> list[dict]:
         list(pool.map(enrich_with_detail_page, jobs))
     log.info("Fetched %d posting pages in %.1fs.", len(jobs), time.monotonic() - started)
 
+    # Pages that failed to load may be a network blip, so their existing rows are
+    # left alone (neither refreshed nor pruned). Pages that loaded but are empty
+    # are treated as closed.
+    today = date.today()
+    keep_ids = {job["job_id"] for job in jobs if not job["_verified"] and job.get("_url")}
+    jobs = [job for job in jobs if job["_verified"] or not job.get("_url")]
+
     for job in jobs:
         finalize_job(job)
 
     unique = {}
     for job in jobs:
         unique[job["job_id"]] = job
-    return list(unique.values())
+
+    published = []
+    for job in unique.values():
+        ok, reason = is_open(job, today)
+        if ok:
+            published.append(job)
+        else:
+            log.info("Skipping %s (%s): %s", job["job_id"], job["title"], reason)
+
+    before = len(published)
+    published = dedupe(published)
+    if before != len(published):
+        log.info("Dropped %d duplicate / reposted listings.", before - len(published))
+    return published, keep_ids
 
 
 def summarize(model: SentenceTransformer, jobs: list[dict]) -> None:
@@ -660,6 +725,7 @@ def build_rows(jobs: list[dict]) -> list[dict]:
     texts = [f"{job['title']}: {job['description'] or job['title']}" for job in jobs]
     embeddings = model.encode(texts, batch_size=32, show_progress_bar=True)
 
+    checked_at = datetime.now(timezone.utc).isoformat()
     rows = []
     for job, embedding in zip(jobs, embeddings):
         vector = embedding.tolist()
@@ -684,6 +750,10 @@ def build_rows(jobs: list[dict]) -> list[dict]:
             "hours_per_week": job["hours_per_week"],
             "hiring_period": job["hiring_period"],
             "city": job["city"],
+            "posted_date": job["posted_date"].isoformat() if job.get("posted_date") else None,
+            "deadline": job["deadline"].isoformat() if job.get("deadline") else None,
+            "remote_friendly": job["remote_friendly"],
+            "last_seen": checked_at,
             "embedding": vector,
         })
     return rows
@@ -699,12 +769,42 @@ def upsert(rows: list[dict]) -> None:
     log.info("Upserted %d rows into %s.", total, TABLE)
 
 
+def prune(keep_ids: set[str], dry_run: bool = False) -> None:
+    """Delete rows for postings that are no longer listed, expired, or reposted duplicates."""
+    supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+    existing = []
+    start = 0
+    while True:
+        page = supabase.table(TABLE).select("job_id").range(start, start + 999).execute().data or []
+        existing += [r["job_id"] for r in page]
+        if len(page) < 1000:
+            break
+        start += 1000
+
+    stale = [job_id for job_id in existing if job_id not in keep_ids]
+    if not stale:
+        log.info("Nothing to prune.")
+        return
+    if len(existing) >= 10 and len(stale) / len(existing) > MAX_PRUNE_SHARE:
+        log.warning("Refusing to prune %d of %d rows (over %d%%); the scrape looks incomplete.",
+                    len(stale), len(existing), int(MAX_PRUNE_SHARE * 100))
+        return
+    if dry_run:
+        log.info("Dry run: would prune %d closed/expired rows: %s", len(stale), ", ".join(stale[:20]))
+        return
+    for start in range(0, len(stale), UPSERT_CHUNK):
+        supabase.table(TABLE).delete().in_("job_id", stale[start:start + UPSERT_CHUNK]).execute()
+    log.info("Pruned %d closed/expired rows from %s.", len(stale), TABLE)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Scrape UMass job postings into Supabase.")
     parser.add_argument("--dry-run", action="store_true", help="Scrape and embed, but print instead of upserting.")
     args = parser.parse_args()
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        parser.error("Set SUPABASE_URL and SUPABASE_SERVICE_KEY in .env (see .env.example).")
 
-    jobs = scrape()
+    jobs, retained_ids = scrape()
     if not jobs:
         log.error("No jobs found at %s. Nothing to upsert.", SEARCH_URL)
         return 1
@@ -715,10 +815,15 @@ def main() -> int:
         for row in rows:
             preview = {k: v for k, v in row.items() if k not in ("embedding", "mailto_url")}
             print(json.dumps(preview, indent=2))
+        prune({row["job_id"] for row in rows} | retained_ids, dry_run=True)
         log.info("Dry run: %d rows ready, nothing written.", len(rows))
         return 0
 
     upsert(rows)
+    try:
+        prune({row["job_id"] for row in rows} | retained_ids)
+    except Exception as e:  # pruning is best effort; the API also hides expired postings
+        log.warning("Could not prune closed postings: %s", e)
     return 0
 
 

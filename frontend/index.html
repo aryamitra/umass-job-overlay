@@ -4,8 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>UMass Campus Job Matcher</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="preload" href="assets/fonts/josefin-sans/JosefinSans-Variable.ttf" as="font" type="font/ttf" crossorigin />
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="css/style.css" />
   <script src="js/app.js" defer></script>
@@ -64,7 +63,13 @@
         <!-- Manual filters. Sent with every request so each "Load More" page is filtered
              server-side; changing one re-runs the current search. -->
         <section id="filters" aria-label="Job filters" class="panel grid grid-cols-1 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-1">
-          <h2 class="panel-title sm:col-span-3 lg:col-span-1">Filters</h2>
+          <div class="sm:col-span-3 lg:col-span-1">
+            <div class="flex items-center justify-between">
+              <h2 class="panel-title">Dealbreakers</h2>
+              <button id="reset-filters" type="button" class="text-xs font-medium text-stone-500 hover:text-maroon">Reset</button>
+            </div>
+            <p class="mt-1 text-xs text-stone-500">Hard filters: a job that doesn't meet one, or doesn't say, is hidden, not just ranked lower.</p>
+          </div>
           <label class="block">
             <span class="mb-1 block text-xs font-medium text-stone-500">Job Type</span>
             <select id="filter-job-type" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
@@ -72,6 +77,18 @@
               <option value="on_campus">On-Campus</option>
               <option value="off_campus">Off-Campus</option>
             </select>
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-stone-500">Work Mode</span>
+            <select id="filter-remote" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
+              <option value="all">Any</option>
+              <option value="remote_only">Remote / hybrid only</option>
+              <option value="in_person_only">In-person only</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-stone-500">City</span>
+            <input id="filter-city" type="text" maxlength="60" placeholder="e.g. Amherst" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm" />
           </label>
           <label class="block">
             <span class="mb-1 block text-xs font-medium text-stone-500">Funding Type</span>
@@ -93,15 +110,56 @@
               <option value="25">$25+/hr</option>
             </select>
           </label>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-stone-500">Max Hours per Week</span>
+            <select id="filter-max-hours" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
+              <option value="">Any</option>
+              <option value="5">Up to 5</option>
+              <option value="10">Up to 10</option>
+              <option value="15">Up to 15</option>
+              <option value="20">Up to 20</option>
+              <option value="30">Up to 30</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-stone-500">Hiring Period</span>
+            <select id="filter-hiring-period" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
+              <option value="all">Any</option>
+              <option value="fall_only">Fall semester only</option>
+              <option value="spring_only">Spring semester only</option>
+              <option value="summer">Summer</option>
+              <option value="academic_year">Academic year</option>
+              <option value="entire_year">Entire year</option>
+            </select>
+          </label>
+          <label class="block sm:col-span-2 lg:col-span-1">
+            <span class="mb-1 block text-xs font-medium text-stone-500">Exclude Keywords</span>
+            <input id="filter-exclude" type="text" maxlength="200" placeholder="e.g. driving, night shift, cleaning" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm" />
+          </label>
+          <label class="flex items-start gap-2 text-sm text-stone-600 sm:col-span-3 lg:col-span-1">
+            <input id="filter-listed-pay" type="checkbox" class="mt-1 h-4 w-4 accent-[#881c1c]" />
+            <span>Only jobs that list a pay rate <span class="block text-xs text-stone-400">Otherwise unlisted pay shows as an estimated $15 (MA minimum).</span></span>
+          </label>
+          <p id="filter-summary" class="hidden text-xs text-stone-500 sm:col-span-3 lg:col-span-1" aria-live="polite"></p>
         </section>
 
         <section class="panel p-4">
           <h2 class="panel-title">How it works</h2>
           <ol class="mt-3 space-y-3 text-sm text-stone-600">
             <li class="flex gap-3"><span class="step-num">1</span><span>Upload or paste your resume. Files are read in your browser.</span></li>
-            <li class="flex gap-3"><span class="step-num">2</span><span>Your text is embedded and compared against current UMass student job postings.</span></li>
-            <li class="flex gap-3"><span class="step-num">3</span><span>Browse ranked matches, then apply or email the contact directly.</span></li>
+            <li class="flex gap-3"><span class="step-num">2</span><span>Your text is embedded and compared against UMass student job postings that are still listed and open.</span></li>
+            <li class="flex gap-3"><span class="step-num">3</span><span>Browse ranked matches and see <em>why</em> each one fits. Mark bad fits to improve the ranking, then apply or email the contact directly.</span></li>
           </ol>
+        </section>
+
+        <section id="privacy" class="panel p-4">
+          <h2 class="panel-title">Privacy</h2>
+          <ul class="mt-3 space-y-2 text-sm text-stone-600">
+            <li><strong class="font-semibold text-stone-800">Nothing is saved on our end.</strong> There are no accounts and no database of users. Your resume is sent to the matcher only to compute a match, then discarded.</li>
+            <li>Your filters, saved jobs, application tracker and "not a fit" feedback are stored <strong class="font-semibold text-stone-800">only in this browser</strong> (local storage). Nobody else can see them, and they are never sold or shared.</li>
+            <li>Job data comes from UMass's public Student Employment board.</li>
+          </ul>
+          <button id="clear-data" type="button" class="mt-3 rounded-sm border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:border-maroon hover:text-maroon">Erase everything stored in this browser</button>
         </section>
       </aside>
     </div>
@@ -120,7 +178,7 @@
         <div id="jobs-list-scroll" class="jobs-list-scroll">
           <ul id="results" role="listbox" aria-label="Job results" class="jobs-list"></ul>
           <!-- Pagination: each click fetches the next page from /api/match and appends it. -->
-          <div class="flex justify-center p-4">
+          <div id="load-more-sentinel" class="flex justify-center p-4">
             <button id="load-more-btn" class="hidden inline-flex items-center gap-2 rounded-md border border-maroon bg-white px-5 py-2 text-sm font-medium text-maroon transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-60">
               <svg id="load-more-spinner" class="hidden h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-25"></circle>
@@ -135,6 +193,24 @@
       <section id="job-detail" class="job-detail-pane" aria-live="polite" aria-label="Job details" tabindex="-1">
         <div class="job-detail-empty">Select a job to see its details.</div>
       </section>
+    </section>
+
+    <!-- Application tracker + "not a fit" list. Both live only in this browser's local storage. -->
+    <section id="tracker-panel" class="panel mt-8 hidden p-4 sm:p-6" aria-label="My applications">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="panel-title">My applications</h2>
+          <p class="mt-1 text-xs text-stone-500">Stored only in this browser. Employers aren't notified and nothing is sent anywhere.</p>
+        </div>
+        <button id="tracker-export" type="button" class="rounded-sm border border-maroon bg-white px-3 py-1.5 text-xs font-semibold text-maroon hover:bg-stone-50">Export CSV</button>
+      </div>
+      <ul id="tracker-list" class="mt-4 divide-y divide-stone-100"></ul>
+    </section>
+
+    <section id="rejected-panel" class="panel mt-4 hidden p-4 sm:p-6" aria-label="Jobs marked not a fit">
+      <h2 class="panel-title">Marked "not a fit" <span id="rejected-count" class="font-normal text-stone-400"></span></h2>
+      <p class="mt-1 text-xs text-stone-500">These are hidden from your results, and the ones marked as the wrong kind of work push similar jobs down. Restore one to undo.</p>
+      <ul id="rejected-list" class="mt-3 divide-y divide-stone-100"></ul>
     </section>
   </main>
 
