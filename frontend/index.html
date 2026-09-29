@@ -219,7 +219,7 @@
         <div id="jobs-list-scroll" class="jobs-list-scroll">
           <ul id="results" role="listbox" aria-label="Job results" class="jobs-list"></ul>
           <!-- Pagination: each click fetches the next page from /api/match and appends it. -->
-          <div id="load-more-sentinel" class="flex justify-center p-4">
+          <div id="load-more-sentinel" class="flex flex-col items-center gap-2 p-4">
             <button id="load-more-btn" class="hidden inline-flex items-center gap-2 rounded-md border border-maroon bg-white px-5 py-2 text-sm font-medium text-maroon transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-60">
               <svg id="load-more-spinner" class="hidden h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-25"></circle>
@@ -227,6 +227,7 @@
               </svg>
               <span id="load-more-label">Load More Jobs</span>
             </button>
+            <p id="load-more-error" class="hidden text-center text-xs text-red-600" role="alert"></p>
           </div>
         </div>
       </aside>

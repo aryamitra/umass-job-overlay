@@ -57,7 +57,8 @@ MAX_PAGE_SIZE = 25
 # The embedding model is one CPU thread, so unbounded input or request volume lets
 # one client starve everyone. MiniLM only reads ~256 tokens (about 1,000 characters).
 MAX_RESUME_CHARS = 20_000
-RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "30"))  # requests per IP per minute
+RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "30"))  # new searches per IP per minute
+PAGE_RATE_LIMIT = RATE_LIMIT * 5  # "Load more" pages are cheap (embedding cached), so they get a looser, separate budget
 MAX_IN_FLIGHT = 8                                           # concurrent /api/match calls
 # Comma-separated site origins allowed to call the API in production, e.g.
 # ALLOWED_ORIGINS=https://aryamitra.me. Unset = localhost only (development).
@@ -289,13 +290,15 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def check_rate_limit(ip: str) -> None:
-    """Sliding one-minute window per client IP, kept in memory."""
+def check_rate_limit(ip: str, paging: bool = False) -> None:
+    """Sliding one-minute window per client IP, kept in memory. New searches and page
+    turns have separate budgets so scrolling through results can't lock a user out."""
+    limit = PAGE_RATE_LIMIT if paging else RATE_LIMIT
     now = time.monotonic()
-    window = _hits[ip]
+    window = _hits[f"{ip}|page" if paging else ip]
     while window and now - window[0] > 60:
         window.popleft()
-    if len(window) >= RATE_LIMIT:
+    if len(window) >= limit:
         retry = max(1, int(60 - (now - window[0])))
         raise HTTPException(status_code=429, detail="Too many searches. Please wait a moment.", headers={"Retry-After": str(retry)})
     window.append(now)
@@ -377,7 +380,7 @@ async def health():
 @app.post("/api/match", response_model=MatchResponse)
 async def match(request: MatchRequest, http_request: Request):
     global _in_flight
-    check_rate_limit(client_ip(http_request))
+    check_rate_limit(client_ip(http_request), paging=request.offset > 0)
     if _in_flight >= MAX_IN_FLIGHT:
         raise HTTPException(status_code=503, detail="The matcher is busy. Try again in a few seconds.", headers={"Retry-After": "5"})
     _in_flight += 1

@@ -10,6 +10,7 @@ const loadMoreBtn = document.getElementById("load-more-btn");
 const loadMoreSpinner = document.getElementById("load-more-spinner");
 const loadMoreLabel = document.getElementById("load-more-label");
 const resultsMetaEl = document.getElementById("results-meta");
+const loadMoreErrorEl = document.getElementById("load-more-error");
 const resultsLayout = document.getElementById("results-layout");
 const detailEl = document.getElementById("job-detail");
 const fileInput = document.getElementById("resume-files");
@@ -121,7 +122,7 @@ const REJECT_REASONS = [
 ];
 const REJECT_LABEL = Object.fromEntries(REJECT_REASONS.map(([v, l]) => [v, l]));
 
-const PAGE_SIZE = 5;
+const PAGE_SIZE = 20; // fewer round trips per scroll (the API allows up to 25)
 
 // Pagination state for the current search. `searchId` is bumped by every new
 // search so a slow "Load More" response from an older search is discarded
@@ -781,6 +782,7 @@ function errorMessage(err) {
 
 function setLoadMoreLoading(loading) {
   loadingMore = loading;
+  if (loading) loadMoreErrorEl.classList.add("hidden");
   loadMoreBtn.disabled = loading;
   loadMoreSpinner.classList.toggle("hidden", !loading);
   loadMoreLabel.textContent = loading ? "Loading…" : "Load More Jobs";
@@ -876,7 +878,9 @@ async function loadMore() {
     observeSentinel(); // still near the bottom (tall screen / few rows)? fetch again
   } catch (err) {
     if (err.name === "AbortError" || id !== searchId) return;
-    resultsMetaEl.innerHTML = `<span class="text-red-600">Couldn't load more jobs: ${errorMessage(err)}</span>`;
+    // Shown under the button (not just in the header) so a failed page is obvious; the button retries.
+    loadMoreErrorEl.innerHTML = `Couldn't load more jobs: ${errorMessage(err)} Click the button to retry.`;
+    loadMoreErrorEl.classList.remove("hidden");
   } finally {
     if (id === searchId) setLoadMoreLoading(false);
   }
