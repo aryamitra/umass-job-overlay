@@ -180,9 +180,15 @@ function renderSkeletons() {
  * ------------------------------------------------------------------------ */
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_RESUME_CHARS = 20000; // matches the API limit; the model only reads the first ~1,000 characters anyway
 const PDFJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
 const PDFJS_WORKER_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 const MAMMOTH_URL = "https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js";
+// Subresource Integrity: the browser refuses these scripts if the CDN ever serves different bytes.
+const SCRIPT_INTEGRITY = {
+  [PDFJS_URL]: "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e",
+  [MAMMOTH_URL]: "sha384-nFoSjZIoH3CCp8W639jJyQkuPHinJ2NHe7on1xvlUA7SuGfJAfvMldrsoAVm6ECz",
+};
 
 // { id, file, status: "parsing" | "ready" | "error", text, error, promise }
 let resumeFiles = [];
@@ -194,6 +200,10 @@ function loadScript(src) {
   scriptCache[src] ??= new Promise((resolve, reject) => {
     const el = document.createElement("script");
     el.src = src;
+    if (SCRIPT_INTEGRITY[src]) {
+      el.integrity = SCRIPT_INTEGRITY[src];
+      el.crossOrigin = "anonymous";
+    }
     el.onload = resolve;
     el.onerror = () => {
       delete scriptCache[src];
@@ -283,7 +293,7 @@ function renderFileList() {
 async function collectResumeText() {
   await Promise.all(resumeFiles.map((f) => f.promise).filter(Boolean));
   const parts = [resumeEl.value.trim(), ...resumeFiles.filter((f) => f.status === "ready").map((f) => f.text)];
-  return parts.filter(Boolean).join("\n\n");
+  return parts.filter(Boolean).join("\n\n").slice(0, MAX_RESUME_CHARS);
 }
 
 /* ------------------------------------------------------------------------ *
@@ -737,7 +747,7 @@ async function fetchPage(query, offset, signal) {
     signal,
   });
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.detail || `Server returned ${res.status}`);
+  if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : `Server returned ${res.status}`);
   return data;
 }
 

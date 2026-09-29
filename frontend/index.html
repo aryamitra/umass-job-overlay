@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Content Security Policy: only this site, Tailwind's CDN, cdnjs (file parsers) and the local matcher API.
+       Add your deployed API origin to connect-src when you host it. frame-ancestors can't be set in a meta tag,
+       so also send `Content-Security-Policy: frame-ancestors 'none'` from your host. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000; worker-src blob: https://cdnjs.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
   <title>UMass Campus Job Matcher</title>
   <link rel="preload" href="assets/fonts/josefin-sans/JosefinSans-Variable.ttf" as="font" type="font/ttf" crossorigin />
   <script src="https://cdn.tailwindcss.com"></script>

@@ -13,6 +13,8 @@ os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 
 import asyncio
 import json
+import time
+from collections import defaultdict, deque
 import logging
 import re
 from datetime import date, timedelta
@@ -25,7 +27,7 @@ import numpy as np
 import torch
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sentence_transformers import SentenceTransformer
@@ -50,6 +52,18 @@ MODEL_NAME = "all-MiniLM-L6-v2"
 # Keep it >= the number of rows in umass_jobs so every job is reachable via "Load More".
 CANDIDATE_POOL = 1000
 MAX_PAGE_SIZE = 25
+
+# --- abuse limits -------------------------------------------------------------
+# The embedding model is one CPU thread, so unbounded input or request volume lets
+# one client starve everyone. MiniLM only reads ~256 tokens (about 1,000 characters).
+MAX_RESUME_CHARS = 20_000
+RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "30"))  # requests per IP per minute
+MAX_IN_FLIGHT = 8                                           # concurrent /api/match calls
+# Comma-separated site origins allowed to call the API in production, e.g.
+# ALLOWED_ORIGINS=https://aryamitra.me. Unset = localhost only (development).
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+# Set TRUST_PROXY=1 only behind a reverse proxy you control (it supplies X-Forwarded-For).
+TRUST_PROXY = os.getenv("TRUST_PROXY") == "1"
 # Postings older than this are stale / reposted ghosts. The scraper prunes them too;
 # this keeps rows from an old scrape from showing up between runs.
 MAX_POSTING_AGE_DAYS = 90
@@ -217,18 +231,46 @@ async def lifespan(app: FastAPI):
     io_executor.shutdown(wait=False)
 
 
-app = FastAPI(lifespan=lifespan)
+# No interactive docs / OpenAPI schema: they hand out a map of the API.
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=None if ALLOWED_ORIGINS else r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_methods=["GET", "POST"],
-    allow_headers=["*"],
+    allow_headers=["*"],  # no cookies or credentials involved; the origin list is the real gate
 )
+
+_hits: dict[str, deque] = defaultdict(deque)
+_in_flight = 0
+
+
+def client_ip(request: Request) -> str:
+    if TRUST_PROXY:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[-1].strip()  # last hop = the one our proxy saw
+    return request.client.host if request.client else "unknown"
+
+
+def check_rate_limit(ip: str) -> None:
+    """Sliding one-minute window per client IP, kept in memory."""
+    now = time.monotonic()
+    window = _hits[ip]
+    while window and now - window[0] > 60:
+        window.popleft()
+    if len(window) >= RATE_LIMIT:
+        retry = max(1, int(60 - (now - window[0])))
+        raise HTTPException(status_code=429, detail="Too many searches. Please wait a moment.", headers={"Retry-After": str(retry)})
+    window.append(now)
+    if len(_hits) > 5000:  # forget idle clients so the table can't grow without bound
+        for key in [k for k, v in _hits.items() if not v or now - v[-1] > 60]:
+            del _hits[key]
 
 
 class MatchRequest(BaseModel):
-    resume: str
+    resume: str = Field(max_length=MAX_RESUME_CHARS)
     job_type: Literal["all", "on_campus", "off_campus"] = "all"
     funding: Literal["all", "work_study", "non_work_study"] = "all"
     min_pay: Optional[float] = Field(default=None, ge=0)
@@ -293,12 +335,26 @@ async def health():
 
 
 @app.post("/api/match", response_model=MatchResponse)
-async def match(request: MatchRequest):
+async def match(request: MatchRequest, http_request: Request):
+    global _in_flight
+    check_rate_limit(client_ip(http_request))
+    if _in_flight >= MAX_IN_FLIGHT:
+        raise HTTPException(status_code=503, detail="The matcher is busy. Try again in a few seconds.", headers={"Retry-After": "5"})
+    _in_flight += 1
+    try:
+        return await run_match(request)
+    finally:
+        _in_flight -= 1
+
+
+async def run_match(request: MatchRequest) -> MatchResponse:
     resume = request.resume.strip()
     if not resume:
         raise HTTPException(status_code=400, detail="Resume text is empty.")
 
-    request.exclude_keywords = [w.strip().lower() for w in request.exclude_keywords if w.strip()]
+    request.exclude_keywords = [w.strip().lower()[:40] for w in request.exclude_keywords if w.strip()]
+    request.rejected_job_ids = [i[:40] for i in request.rejected_job_ids]
+    request.hidden_job_ids = [i[:40] for i in request.hidden_job_ids]
     request.city = (request.city or "").strip() or None
 
     loop = asyncio.get_running_loop()
@@ -311,7 +367,8 @@ async def match(request: MatchRequest):
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="Supabase query timed out.")
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Supabase query failed: {e}")
+        log.error("Supabase query failed: %s", e)  # detail stays in the server log, not the response
+        raise HTTPException(status_code=502, detail="The job database is unavailable. Please try again.")
 
     today = date.today()
     filtered, hidden_by = [], {}
