@@ -24,6 +24,10 @@ const filterEls = {
   maxHours: document.getElementById("filter-max-hours"),
   hiringPeriod: document.getElementById("filter-hiring-period"),
   exclude: document.getElementById("filter-exclude"),
+  keywords: document.getElementById("filter-keywords"),
+  minHours: document.getElementById("filter-min-hours"),
+  busRoute: document.getElementById("filter-bus-route"),
+  sort: document.getElementById("sort-by"),
   listedPay: document.getElementById("filter-listed-pay"),
 };
 const filterSummaryEl = document.getElementById("filter-summary");
@@ -72,6 +76,7 @@ function clearStores() {
 const FILTER_DEFAULTS = {
   jobType: "all", remote: "all", city: "", funding: "all", minPay: "",
   maxHours: "", hiringPeriod: "all", exclude: "", listedPay: false,
+  keywords: "", minHours: "", busRoute: "all", sort: "relevance",
 };
 
 function applyFilterValues(values) {
@@ -483,6 +488,9 @@ function activeFilterParts(query = currentQuery) {
   if (query.min_pay !== null) parts.push(`$${query.min_pay}+/hr`);
   if (query.listed_pay_only) parts.push("pay listed");
   if (query.max_hours !== null) parts.push(`≤ ${query.max_hours} hrs/wk`);
+  if (query.keywords?.length) parts.push(`mentions "${query.keywords.join('", "')}"`);
+  if (query.min_hours !== null) parts.push(`≥ ${query.min_hours} hrs/wk`);
+  if (query.bus_route === "on_route") parts.push("on a bus route");
   if (query.hiring_period !== "all") parts.push(filterEls.hiringPeriod.selectedOptions[0]?.textContent.toLowerCase() || query.hiring_period);
   if (query.exclude_keywords?.length) parts.push(`no "${query.exclude_keywords.join('", "')}"`);
   return parts;
@@ -494,6 +502,14 @@ function chips(list, cls) {
 
 // "Why this was recommended": the similarity score plus the concrete skills behind it.
 function renderWhy(job, pct) {
+  // Browsing without a resume: there's nothing to compare, so list the skills and invite a resume.
+  if (!currentQuery?.resume) {
+    const skills = job.skills || [];
+    return `
+    <h3 class="mt-6 text-base font-semibold text-stone-900">Skills this job mentions</h3>
+    <div class="mt-2 flex flex-wrap gap-2">${skills.length ? chips(skills, "tag-accent") : '<span class="text-xs text-stone-400">No specific skills listed.</span>'}</div>
+    <p class="mt-3 text-sm text-stone-500">Add your resume above and search again to rank jobs by fit and see which of these skills you already have.</p>`;
+  }
   const matched = job.matched_skills || [];
   const missing = job.missing_skills || [];
   const filters = activeFilterParts();
@@ -705,6 +721,10 @@ function currentFilters() {
     listed_pay_only: filterEls.listedPay.checked,
     max_hours: num(filterEls.maxHours),
     hiring_period: filterEls.hiringPeriod.value,
+    keywords: filterEls.keywords.value.split(",").map((w) => w.trim()).filter(Boolean),
+    min_hours: num(filterEls.minHours),
+    bus_route: filterEls.busRoute.value,
+    sort: filterEls.sort.value,
     exclude_keywords: filterEls.exclude.value.split(",").map((w) => w.trim()).filter(Boolean),
     // Feedback loop: rejected jobs are hidden, and the "wrong kind of work" ones also re-rank results.
     rejected_job_ids: rejectedJobs.filter((r) => r.learn).slice(-200).map((r) => r.id),
@@ -728,6 +748,8 @@ const HIDDEN_LABELS = {
   remote: "by work mode",
   city: "by city",
   keyword: "by excluded keywords",
+  no_keyword_match: "not matching your keywords",
+  bus_route: "by bus route",
 };
 
 // Makes dealbreakers visible: what each hard filter (and each freshness check) removed.
@@ -766,7 +788,9 @@ function setLoadMoreLoading(loading) {
 
 function updatePaginationUi() {
   loadMoreBtn.classList.toggle("hidden", !hasMore);
-  resultsMetaEl.textContent = jobs.length ? `Showing ${jobs.length} of ${totalMatches} matches` : "";
+  const noun = currentQuery?.resume ? "matches" : "jobs";
+  document.getElementById("results-title").textContent = currentQuery?.resume ? "Your matches" : "All open jobs";
+  resultsMetaEl.textContent = jobs.length ? `Showing ${jobs.length} of ${totalMatches} ${noun}` : "";
 }
 
 // Append one page of results to the list and advance the pagination cursor.
@@ -809,14 +833,7 @@ async function findMatches() {
   setLoading(true);
   const resume = await collectResumeText();
   if (id !== searchId) return;
-  if (!resume) {
-    setLoading(false);
-    resetResults();
-    showStatus("Upload a resume file or paste your resume text first.", "error");
-    resumeEl.focus();
-    return;
-  }
-
+  // No resume is fine: the API then lists every open job (newest first) with no match scores.
   const controller = (activeController = new AbortController());
   resetResults();
   const query = { resume, ...currentFilters() };
@@ -1046,7 +1063,7 @@ function resetFilters() {
 }
 
 function eraseLocalData() {
-  if (!window.confirm("Erase your saved filters, application tracker and \"not a fit\" feedback from this browser? This can't be undone.")) return;
+  if (!window.confirm("Clear the filters, application tracker and \"not a fit\" choices this site saved on your device? Your resume isn't saved, and nothing else in your browser is touched. This can't be undone.")) return;
   clearStores();
   tracker = {};
   rejectedJobs = [];
@@ -1054,7 +1071,7 @@ function eraseLocalData() {
   renderTracker();
   renderRejected();
   if (hasSearched) findMatches();
-  toast("Everything stored in this browser has been erased.");
+  toast("Your saved filters, tracker and feedback were cleared.");
 }
 
 renderTracker();

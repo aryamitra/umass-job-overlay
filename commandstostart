@@ -1,0 +1,7 @@
+cd /Users/aryamitra/Documents/GitHub/umass-job-overlay && python3 backend/scraper.py
+
+cd /Users/aryamitra/Documents/GitHub/umass-job-overlay/backend && python3 main.py
+
+cd /Users/aryamitra/Documents/GitHub/umass-job-overlay/frontend && python3 -m http.server 5173
+
+lsof -nP -iTCP:8000 -sTCP:LISTEN | awk 'NR>1{print $2}' | xargs kill

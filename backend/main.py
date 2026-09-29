@@ -115,6 +115,30 @@ def query_matches(embedding: list[float]) -> list[dict]:
     return response.data or []
 
 
+BROWSE_COLUMNS = (
+    "job_id,title,department,description,short_description,skills,is_work_study,on_campus,"
+    "url,apply_url,contact_email,mailto_url,pay_min,pay_max,pay_is_estimated,hours_per_week,"
+    "hiring_period,city,posted_date,deadline,remote_friendly,on_bus_route,last_seen"
+)
+
+
+def browse_jobs() -> list[dict]:
+    """Every job, with no similarity score. Used when the visitor searches without a resume."""
+    response = state["supabase"].table("umass_jobs").select(BROWSE_COLUMNS).limit(CANDIDATE_POOL).execute()
+    return response.data or []
+
+
+def sort_rows(rows: list[dict], sort: str) -> list[dict]:
+    """Order filtered jobs. "relevance" keeps the similarity ranking that rank_matches produced."""
+    if sort == "newest":
+        return sorted(rows, key=lambda r: str(r.get("posted_date") or ""), reverse=True)
+    if sort == "pay_high":
+        return sorted(rows, key=lambda r: float(r.get("pay_max") if r.get("pay_max") is not None else r.get("pay_min") or 0), reverse=True)
+    if sort == "hours_low":
+        return sorted(rows, key=lambda r: (hours_range(r.get("hours_per_week")) or (1e9, 1e9))[0])
+    return rows
+
+
 @lru_cache(maxsize=32)
 def _rejected_centroid(job_ids: tuple[str, ...]) -> Optional[tuple[float, ...]]:
     """Mean embedding of the jobs the user marked "not a fit" (the client only sends their IDs)."""
@@ -192,6 +216,15 @@ def reject_reason(row: dict, request: "MatchRequest", today: date) -> Optional[s
         if hours is None or hours[0] > request.max_hours:
             return "hours"
 
+    if request.min_hours is not None:
+        hours = hours_range(row.get("hours_per_week"))
+        # The job must be able to offer at least this many hours.
+        if hours is None or hours[1] < request.min_hours:
+            return "hours"
+
+    if request.bus_route == "on_route" and row.get("on_bus_route") is not True:
+        return "bus_route"  # "Not sure" postings are hidden too: a dealbreaker stays a dealbreaker
+
     if request.hiring_period != "all":
         period = (row.get("hiring_period") or "").lower()
         if HIRING_PERIODS[request.hiring_period] not in period:
@@ -207,10 +240,12 @@ def reject_reason(row: dict, request: "MatchRequest", today: date) -> Optional[s
         if request.city.lower() not in city:
             return "city"
 
-    if request.exclude_keywords:
+    if request.keywords or request.exclude_keywords:
         haystack = " ".join(str(row.get(k) or "") for k in ("title", "department", "description")).lower()
         if any(word in haystack for word in request.exclude_keywords):
             return "keyword"
+        if not all(word in haystack for word in request.keywords):
+            return "no_keyword_match"
     return None
 
 
@@ -270,7 +305,11 @@ def check_rate_limit(ip: str) -> None:
 
 
 class MatchRequest(BaseModel):
-    resume: str = Field(max_length=MAX_RESUME_CHARS)
+    resume: str = Field(default="", max_length=MAX_RESUME_CHARS)  # empty = browse without matching
+    sort: Literal["relevance", "newest", "pay_high", "hours_low"] = "relevance"
+    keywords: list[str] = Field(default_factory=list, max_length=10)
+    min_hours: Optional[float] = Field(default=None, ge=0)
+    bus_route: Literal["all", "on_route"] = "all"
     job_type: Literal["all", "on_campus", "off_campus"] = "all"
     funding: Literal["all", "work_study", "non_work_study"] = "all"
     min_pay: Optional[float] = Field(default=None, ge=0)
@@ -318,7 +357,8 @@ class JobMatch(BaseModel):
     last_seen: Optional[str] = None
     matched_skills: list[str] = []
     missing_skills: list[str] = []
-    search_score: float
+    on_bus_route: Optional[bool] = None
+    search_score: Optional[float] = None  # None when browsing without a resume
 
 
 class MatchResponse(BaseModel):
@@ -349,21 +389,23 @@ async def match(request: MatchRequest, http_request: Request):
 
 async def run_match(request: MatchRequest) -> MatchResponse:
     resume = request.resume.strip()
-    if not resume:
-        raise HTTPException(status_code=400, detail="Resume text is empty.")
+    if not resume and request.sort == "relevance":
+        request.sort = "newest"  # nothing to rank by similarity, so show newest first
 
+    request.keywords = [w.strip().lower()[:40] for w in request.keywords if w.strip()]
     request.exclude_keywords = [w.strip().lower()[:40] for w in request.exclude_keywords if w.strip()]
     request.rejected_job_ids = [i[:40] for i in request.rejected_job_ids]
     request.hidden_job_ids = [i[:40] for i in request.hidden_job_ids]
     request.city = (request.city or "").strip() or None
 
     loop = asyncio.get_running_loop()
-    embedding = await loop.run_in_executor(model_executor, embed, resume)
-
     try:
-        rows = await asyncio.wait_for(
-            loop.run_in_executor(io_executor, rank_matches, embedding, request.rejected_job_ids), timeout=15
-        )
+        if resume:
+            embedding = await loop.run_in_executor(model_executor, embed, resume)
+            fetch = loop.run_in_executor(io_executor, rank_matches, embedding, request.rejected_job_ids)
+        else:
+            fetch = loop.run_in_executor(io_executor, browse_jobs)
+        rows = await asyncio.wait_for(fetch, timeout=15)
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="Supabase query timed out.")
     except Exception as e:
@@ -378,6 +420,7 @@ async def run_match(request: MatchRequest) -> MatchResponse:
             hidden_by[reason] = hidden_by.get(reason, 0) + 1
         else:
             filtered.append(row)
+    filtered = sort_rows(filtered, request.sort)
     page = filtered[request.offset : request.offset + request.limit]
 
     resume_skills = set(extract_skills(resume))
@@ -388,8 +431,8 @@ async def run_match(request: MatchRequest) -> MatchResponse:
         matches.append(JobMatch(
             **{k: v for k, v in row.items() if k in fields and v is not None and k != "search_score"},
             matched_skills=[s for s in job_skills if s in resume_skills],
-            missing_skills=[s for s in job_skills if s not in resume_skills],
-            search_score=round(row.get("search_score", row.get("similarity", 0.0)), 4),
+            missing_skills=[s for s in job_skills if s not in resume_skills] if resume else [],
+            search_score=round(row["search_score"], 4) if row.get("search_score") is not None else None,
         ))
     return MatchResponse(
         matches=matches,

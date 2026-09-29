@@ -16,7 +16,7 @@
 </head>
 <body class="flex min-h-screen flex-col bg-stone-50 text-stone-800 antialiased">
   <header class="border-b border-stone-200 bg-white">
-    <div class="mx-auto flex max-w-6xl items-center gap-3 px-4 py-4">
+    <div class="mx-auto flex max-w-7xl items-center justify-center gap-3 px-4 py-4 text-center">
       <div class="brand-bar h-9 w-1"></div>
       <div class="min-w-0">
         <h1 class="text-lg font-semibold leading-tight tracking-tight">
@@ -27,9 +27,32 @@
     </div>
   </header>
 
-  <main class="mx-auto w-full flex-1 max-w-6xl px-4 py-8 sm:py-10">
-    <!-- Input area: resume on the left; filters and an explainer in a sidebar on lg. -->
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
+  <main class="mx-auto w-full flex-1 max-w-7xl px-4 py-8 sm:py-10">
+    <!-- Three columns like the wireframe: how it works + privacy (left), resume (centre),
+         dealbreakers (right). Below lg they stack: resume, dealbreakers, how it works, privacy. -->
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)_minmax(0,1fr)] lg:items-start lg:gap-6">
+      <div class="order-3 flex min-w-0 flex-col gap-4 lg:order-1 lg:gap-6">
+        <section class="panel p-4">
+          <h2 class="panel-title">How it works</h2>
+          <ol class="mt-3 space-y-3 text-sm text-stone-600">
+            <li class="flex gap-3"><span class="step-num">1</span><span>Upload or paste your resume. Files are read in your browser.</span></li>
+            <li class="flex gap-3"><span class="step-num">2</span><span>Your text is embedded and compared against UMass student job postings that are still listed and open.</span></li>
+            <li class="flex gap-3"><span class="step-num">3</span><span>Browse ranked matches and see <em>why</em> each one fits. Mark bad fits to improve the ranking, then apply or email the contact directly.</span></li>
+          </ol>
+        </section>
+
+        <section id="privacy" class="panel p-4">
+          <h2 class="panel-title">Privacy</h2>
+          <ul class="mt-3 space-y-2 text-sm text-stone-600">
+            <li><strong class="font-semibold text-stone-800">Nothing is saved on our end.</strong> There are no accounts and no database of users. Your resume is sent to the matcher only to compute a match, then discarded.</li>
+            <li>Your filters, saved jobs, application tracker and "not a fit" feedback are saved <strong class="font-semibold text-stone-800">only on your device, by this site</strong> (in the browser's site storage). Nobody else can see them, and they are never sold or shared.</li>
+            <li>Job data comes from UMass's public Student Employment board.</li>
+          </ul>
+          <button id="clear-data" type="button" class="mt-3 rounded-sm border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:border-maroon hover:text-maroon">Clear my saved filters, tracker &amp; feedback</button>
+        </section>
+      </div>
+
+      <div class="order-1 min-w-0 lg:order-2">
       <section class="panel min-w-0 p-4 sm:p-6">
         <h2 class="panel-title mb-4">Your resume</h2>
         <!-- Multi-file resume upload: PDF / DOCX / TXT are parsed to text in the browser
@@ -53,8 +76,8 @@
           class="resume-input w-full resize-y rounded-md border border-stone-200 bg-stone-50 p-4 text-sm leading-relaxed placeholder:text-stone-400"
         ></textarea>
         <div class="mt-4 flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-          <p class="hidden text-xs text-stone-400 sm:block">Tip: press ⌘/Ctrl + Enter to search</p>
-          <button id="match-btn" class="btn-maroon inline-flex items-center justify-center gap-2 rounded-md px-6 py-3 text-sm font-semibold shadow-sm">
+          <p class="text-xs text-stone-400">No resume? Leave it empty and click the button to just browse every job. <span class="hidden sm:inline">Tip: press ⌘/Ctrl + Enter to search.</span></p>
+          <button id="match-btn" class="btn-maroon inline-flex shrink-0 whitespace-nowrap items-center justify-center gap-2 rounded-md px-6 py-3 text-sm font-semibold shadow-sm">
             <svg id="btn-spinner" class="hidden h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-25"></circle>
               <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
@@ -63,18 +86,21 @@
           </button>
         </div>
       </section>
+      </div>
 
-      <aside class="flex min-w-0 flex-col gap-4 lg:gap-6">
-        <!-- Manual filters. Sent with every request so each "Load More" page is filtered
-             server-side; changing one re-runs the current search. -->
+      <div class="order-2 min-w-0 lg:order-3">
         <section id="filters" aria-label="Job filters" class="panel grid grid-cols-1 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-1">
           <div class="sm:col-span-3 lg:col-span-1">
             <div class="flex items-center justify-between">
-              <h2 class="panel-title">Dealbreakers</h2>
+              <h2 class="panel-title">Filters</h2>
               <button id="reset-filters" type="button" class="text-xs font-medium text-stone-500 hover:text-maroon">Reset</button>
             </div>
-            <p class="mt-1 text-xs text-stone-500">Hard filters: a job that doesn't meet one, or doesn't say, is hidden, not just ranked lower.</p>
+            <p class="mt-1 text-xs text-stone-500"></p>
           </div>
+          <label class="block sm:col-span-3 lg:col-span-1">
+            <span class="mb-1 block text-xs font-medium text-stone-500">Search Keywords</span>
+            <input id="filter-keywords" type="text" maxlength="200" placeholder="e.g. tutor, python (jobs must mention all)" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm" />
+          </label>
           <label class="block">
             <span class="mb-1 block text-xs font-medium text-stone-500">Job Type</span>
             <select id="filter-job-type" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
@@ -116,6 +142,16 @@
             </select>
           </label>
           <label class="block">
+            <span class="mb-1 block text-xs font-medium text-stone-500">Min Hours per Week</span>
+            <select id="filter-min-hours" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
+              <option value="">Any</option>
+              <option value="5">At least 5</option>
+              <option value="10">At least 10</option>
+              <option value="15">At least 15</option>
+              <option value="20">At least 20</option>
+            </select>
+          </label>
+          <label class="block">
             <span class="mb-1 block text-xs font-medium text-stone-500">Max Hours per Week</span>
             <select id="filter-max-hours" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
               <option value="">Any</option>
@@ -124,6 +160,13 @@
               <option value="15">Up to 15</option>
               <option value="20">Up to 20</option>
               <option value="30">Up to 30</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-xs font-medium text-stone-500">Bus Route</span>
+            <select id="filter-bus-route" class="filter-input w-full rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-sm">
+              <option value="all">Any</option>
+              <option value="on_route">On a bus route only</option>
             </select>
           </label>
           <label class="block">
@@ -147,26 +190,8 @@
           </label>
           <p id="filter-summary" class="hidden text-xs text-stone-500 sm:col-span-3 lg:col-span-1" aria-live="polite"></p>
         </section>
-
-        <section class="panel p-4">
-          <h2 class="panel-title">How it works</h2>
-          <ol class="mt-3 space-y-3 text-sm text-stone-600">
-            <li class="flex gap-3"><span class="step-num">1</span><span>Upload or paste your resume. Files are read in your browser.</span></li>
-            <li class="flex gap-3"><span class="step-num">2</span><span>Your text is embedded and compared against UMass student job postings that are still listed and open.</span></li>
-            <li class="flex gap-3"><span class="step-num">3</span><span>Browse ranked matches and see <em>why</em> each one fits. Mark bad fits to improve the ranking, then apply or email the contact directly.</span></li>
-          </ol>
-        </section>
-
-        <section id="privacy" class="panel p-4">
-          <h2 class="panel-title">Privacy</h2>
-          <ul class="mt-3 space-y-2 text-sm text-stone-600">
-            <li><strong class="font-semibold text-stone-800">Nothing is saved on our end.</strong> There are no accounts and no database of users. Your resume is sent to the matcher only to compute a match, then discarded.</li>
-            <li>Your filters, saved jobs, application tracker and "not a fit" feedback are stored <strong class="font-semibold text-stone-800">only in this browser</strong> (local storage). Nobody else can see them, and they are never sold or shared.</li>
-            <li>Job data comes from UMass's public Student Employment board.</li>
-          </ul>
-          <button id="clear-data" type="button" class="mt-3 rounded-sm border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:border-maroon hover:text-maroon">Erase everything stored in this browser</button>
-        </section>
-      </aside>
+      </div>
+    </div>
     </div>
 
     <section id="status" class="mt-8 hidden text-center text-sm" aria-live="polite"></section>
@@ -177,7 +202,18 @@
     <section id="results-layout" class="jobs-layout mt-8 hidden" aria-label="Matching jobs">
       <aside class="jobs-list-pane">
         <div class="jobs-list-header">
-          <h2 class="text-sm font-semibold text-stone-900">Your matches</h2>
+          <div class="flex items-center justify-between gap-2">
+            <h2 id="results-title" class="text-sm font-semibold text-stone-900">Your matches</h2>
+            <label class="flex items-center gap-1.5 text-xs text-stone-500">
+              Sort
+              <select id="sort-by" class="mini-select">
+                <option value="relevance">Best match</option>
+                <option value="newest">Newest</option>
+                <option value="pay_high">Highest pay</option>
+                <option value="hours_low">Fewest hours</option>
+              </select>
+            </label>
+          </div>
           <p id="results-meta" class="text-xs text-stone-500" aria-live="polite"></p>
         </div>
         <div id="jobs-list-scroll" class="jobs-list-scroll">
@@ -205,7 +241,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="panel-title">My applications</h2>
-          <p class="mt-1 text-xs text-stone-500">Stored only in this browser. Employers aren't notified and nothing is sent anywhere.</p>
+          <p class="mt-1 text-xs text-stone-500">Saved only on your device. Employers aren't notified and nothing is sent anywhere.</p>
         </div>
         <button id="tracker-export" type="button" class="rounded-sm border border-maroon bg-white px-3 py-1.5 text-xs font-semibold text-maroon hover:bg-stone-50">Export CSV</button>
       </div>
@@ -220,7 +256,7 @@
   </main>
 
   <footer class="border-t border-stone-200 bg-white">
-    <div class="mx-auto flex max-w-6xl flex-col gap-1 px-4 py-5 text-xs text-stone-500 sm:flex-row sm:items-center sm:justify-between">
+    <div class="mx-auto flex max-w-7xl flex-col gap-1 px-4 py-5 text-xs text-stone-500 sm:flex-row sm:items-center sm:justify-between">
       <p>UMass Campus Job Matcher · Not affiliated with UMass Amherst</p>
       <p>Powered by <a href="https://aryamitra.me" target="_blank" rel="noopener noreferrer" class="font-medium text-stone-700 hover:text-maroon">Arya Mitra</a></p>
     </div>

@@ -572,6 +572,10 @@ def finalize_job(job: dict) -> None:
     job["city"] = provided(fields.get("City")) or ("Amherst" if job["on_campus"] else FALLBACK_TEXT)
     job["skills"] = extract_skills(f"{job['title']} {description}")
 
+    # "On bus route" / "Not on bus route" / "Not sure" -> True / False / unknown.
+    route = (provided(fields.get("Bus Route Information")) or "").lower()
+    job["on_bus_route"] = None if not route or "not sure" in route else not route.startswith(("not", "off"))
+
     job["deadline"] = find_deadline(description)
     job["remote_friendly"] = bool(REMOTE_RE.search(f"{job['title']} {description}")) and not NOT_REMOTE_RE.search(description)
 
@@ -753,6 +757,7 @@ def build_rows(jobs: list[dict]) -> list[dict]:
             "posted_date": job["posted_date"].isoformat() if job.get("posted_date") else None,
             "deadline": job["deadline"].isoformat() if job.get("deadline") else None,
             "remote_friendly": job["remote_friendly"],
+            "on_bus_route": job["on_bus_route"],
             "last_seen": checked_at,
             "embedding": vector,
         })
