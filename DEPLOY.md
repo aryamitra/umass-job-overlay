@@ -4,7 +4,7 @@ There is no server. The whole site is static, and matching runs in the visitor's
 
 | Piece | Where it runs | How it updates |
 |---|---|---|
-| Site (`frontend/`) | GitHub Pages, at https://aryamitra.me/job-overlay/ | `scripts/publish-site.sh`, then commit in `aryamitra.github.io` |
+| Site (`frontend/`) | GitHub Pages, at https://aryamitra.me/job-overlay/ (linked from the Projects section of `/portfolio/`) | `scripts/publish-site.sh`, then commit in `aryamitra.github.io` |
 | Matching (`frontend/js/matcher.js`) | The visitor's browser: MiniLM via transformers.js, then Supabase with the publishable key | Ships with the site |
 | Scraper (`backend/scraper.py`) | GitHub Actions, daily at 6:00 America/New_York | `.github/workflows/scrape.yml` |
 
@@ -32,5 +32,4 @@ so a change to the filters or ranking needs to go in `matcher.js` now.
 - The model (22 MB) downloads the first time someone starts a resume, then the browser caches it.
 - This repo is private, so the scraper uses GitHub Actions minutes: about 5–10 a day, well inside the
   free 2,000 a month.
-- `aryamitra.me/umass-job-matcher/` (the old address) redirects to `/job-overlay/`.
 - GitHub may start cron jobs 5–30 minutes late at busy times.
