@@ -1,5 +1,3 @@
-const API_URL = "http://127.0.0.1:8000/api/match";
-
 const resumeEl = document.getElementById("resume");
 const button = document.getElementById("match-btn");
 const spinner = document.getElementById("btn-spinner");
@@ -122,7 +120,7 @@ const REJECT_REASONS = [
 ];
 const REJECT_LABEL = Object.fromEntries(REJECT_REASONS.map(([v, l]) => [v, l]));
 
-const PAGE_SIZE = 20; // fewer round trips per scroll (the API allows up to 25)
+const PAGE_SIZE = 20;
 
 // Pagination state for the current search. `searchId` is bumped by every new
 // search so a slow "Load More" response from an older search is discarded
@@ -186,7 +184,7 @@ function renderSkeletons() {
  * ------------------------------------------------------------------------ */
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_RESUME_CHARS = 20000; // matches the API limit; the model only reads the first ~1,000 characters anyway
+const MAX_RESUME_CHARS = 20000; // the model only reads the first ~1,000 characters anyway
 const PDFJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
 const PDFJS_WORKER_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 const MAMMOTH_URL = "https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js";
@@ -762,22 +760,13 @@ function showFilterSummary(hiddenBy) {
   filterSummaryEl.textContent = parts.length ? `Hidden: ${parts.join(", ")}.` : "";
 }
 
-async function fetchPage(query, offset, signal) {
-  const res = await fetch(API_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...query, offset, limit: PAGE_SIZE }),
-    signal,
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : `Server returned ${res.status}`);
-  return data;
+// Matching runs in the browser (js/matcher.js): there is no API server.
+function fetchPage(query, offset, signal) {
+  return Matcher.page(query, offset, PAGE_SIZE, signal);
 }
 
 function errorMessage(err) {
-  return err instanceof TypeError
-    ? `Can't reach the matcher at <code>${API_URL}</code>. Is the backend running?`
-    : escapeHtml(err.message);
+  return escapeHtml(err.message);
 }
 
 function setLoadMoreLoading(loading) {
@@ -835,11 +824,13 @@ async function findMatches() {
   setLoading(true);
   const resume = await collectResumeText();
   if (id !== searchId) return;
-  // No resume is fine: the API then lists every open job (newest first) with no match scores.
+  // No resume is fine: the matcher then lists every open job (newest first) with no match scores.
   const controller = (activeController = new AbortController());
   resetResults();
   const query = { resume, ...currentFilters() };
-  showStatus("Finding your best campus matches…");
+  showStatus(resume && !Matcher.modelLoaded
+    ? "Loading the matching model (about 22 MB, only the first time)…"
+    : "Finding your best campus matches…");
   renderSkeletons();
 
   try {
@@ -1087,6 +1078,12 @@ renderRejected();
 
 button.addEventListener("click", findMatches);
 loadMoreBtn.addEventListener("click", loadMore);
+// Start downloading the model as soon as someone begins a resume, so the search itself is quick.
+const warmModel = () => Matcher.loadModel().catch(() => {}); // a failure resurfaces on search
+resumeEl.addEventListener("input", warmModel, { once: true });
+fileInput.addEventListener("change", warmModel, { once: true });
+dropzone.addEventListener("drop", warmModel, { once: true });
+
 resumeEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) findMatches();
 });

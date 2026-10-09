@@ -3,15 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <!-- Content Security Policy: only this site, Tailwind's CDN, cdnjs (file parsers) and the local matcher API.
-       Add your deployed API origin to connect-src when you host it. frame-ancestors can't be set in a meta tag,
+  <!-- Content Security Policy: only this site, Tailwind's CDN, cdnjs (file parsers), jsdelivr (transformers.js and its
+       WebAssembly runtime), Hugging Face (model files) and Supabase (job data). frame-ancestors can't be set in a meta tag,
        so also send `Content-Security-Policy: frame-ancestors 'none'` from your host. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000; worker-src blob: https://cdnjs.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://fgocjegvvpkbgptigqzc.supabase.co https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; worker-src blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'none'" />
   <meta name="referrer" content="no-referrer" />
   <title>UMass Campus Job Matcher</title>
   <link rel="preload" href="assets/fonts/josefin-sans/JosefinSans-Variable.ttf" as="font" type="font/ttf" crossorigin />
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="css/style.css" />
+  <script src="js/matcher.js" defer></script>
   <script src="js/app.js" defer></script>
 </head>
 <body class="flex min-h-screen flex-col bg-stone-50 text-stone-800 antialiased">
@@ -44,7 +45,7 @@
         <section id="privacy" class="panel p-4">
           <h2 class="panel-title">Privacy</h2>
           <ul class="mt-3 space-y-2 text-sm text-stone-600">
-            <li><strong class="font-semibold text-stone-800">Nothing is saved on our end.</strong> There are no accounts and no database of users. Your resume is sent to the matcher only to compute a match, then discarded.</li>
+            <li><strong class="font-semibold text-stone-800">Nothing is saved on our end.</strong> There are no accounts and no database of users. Your resume text never leaves your browser: it is turned into a list of numbers on your device, and only those numbers are sent to look up matching jobs.</li>
             <li>Your filters, saved jobs, application tracker and "not a fit" feedback are saved <strong class="font-semibold text-stone-800">only on your device, by this site</strong> (in the browser's site storage). Nobody else can see them, and they are never sold or shared.</li>
             <li>Job data comes from UMass's public Student Employment board.</li>
           </ul>
@@ -218,7 +219,7 @@
         </div>
         <div id="jobs-list-scroll" class="jobs-list-scroll">
           <ul id="results" role="listbox" aria-label="Job results" class="jobs-list"></ul>
-          <!-- Pagination: each click fetches the next page from /api/match and appends it. -->
+          <!-- Pagination: each click appends the next page of the current results (js/matcher.js). -->
           <div id="load-more-sentinel" class="flex flex-col items-center gap-2 p-4">
             <button id="load-more-btn" class="hidden inline-flex items-center gap-2 rounded-md border border-maroon bg-white px-5 py-2 text-sm font-medium text-maroon transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-60">
               <svg id="load-more-spinner" class="hidden h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">

@@ -1,0 +1,61 @@
+name: Daily scrape
+
+on:
+  schedule:
+    # GitHub cron runs in UTC. 6:00 in Amherst is 10:00 UTC in EDT and 11:00 UTC in EST;
+    # both fire and the gate below keeps only the one that matches today's offset.
+    - cron: "0 10 * * *"
+    - cron: "0 11 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: scrape
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Keep only the 6am Eastern run
+        id: gate
+        run: |
+          want="0 10 * * *"
+          [ "$(TZ=America/New_York date +%z)" = "-0500" ] && want="0 11 * * *"
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$SCHEDULE" != "$want" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Cache the embedding model
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-all-MiniLM-L6-v2
+
+      - name: Install dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r backend/requirements.txt
+
+      - name: Scrape and upsert
+        if: steps.gate.outputs.run == 'true'
+        run: python backend/scraper.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
